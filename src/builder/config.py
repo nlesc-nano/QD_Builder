@@ -1049,6 +1049,10 @@ def parse_yaml_config(path: str) -> Config:
     prepass_min_cn_edge = int(pass_cfg.get("prepass_min_cn_edge", 3))
     prepass_min_cn_vertex = int(pass_cfg.get("prepass_min_cn_vertex", 1 if prepass_mode == "role-aware" else 3))
     include_sublayer = bool(pass_cfg.get("include_sublayer", False))
+    passivation_mode = str(pass_cfg.get("mode", "auto")).strip().lower()
+    if passivation_mode not in ("auto", "ionic", "covalent", "bare"):
+        raise ValueError(f"passivation.mode must be auto, ionic, covalent or bare, got {passivation_mode!r}")
+    covalent_cap = str(pass_cfg.get("cap", "H")).strip()
 
     legacy_neutral_ligands = _parse_neutral_ligands(pass_cfg.get("neutral_ligands"))
     passiv_spec = PassivationSpec(
@@ -1060,6 +1064,8 @@ def parse_yaml_config(path: str) -> Config:
         prepass_min_cn_edge=prepass_min_cn_edge,
         prepass_min_cn_vertex=prepass_min_cn_vertex,
         include_sublayer=include_sublayer,
+        mode=passivation_mode,
+        cap=covalent_cap,
         neutral_ligands=legacy_neutral_ligands,
     )
 
