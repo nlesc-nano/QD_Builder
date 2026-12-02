@@ -46,6 +46,7 @@ from .stack import (
 )
 from .twin_workflow import apply_single_material_twins
 from .facet_reconstruction import reconstruct_polar_facets
+from .covalent_capping import cap_dangling_bonds, is_covalent
 
 # A custom logging handler that forces a flush after every message.
 class FlushingStreamHandler(logging.StreamHandler):
@@ -846,6 +847,19 @@ def _run_passivation_and_write_outputs(
             ledger=surface_reconstruction_ledger,
         )
 
+    # Covalent crystals (every native charge 0: diamond, Si, Ge) leave charge
+    # balance with nothing to do; cap their dangling bonds instead.
+    covalent_capping_report = None
+    if output_layer_planes is None and is_covalent(
+        sorted({site.specie.symbol for site in struct}), cfg.charges
+    ):
+        if args.verbose:
+            print(f"\n[8c] Covalent crystal (all charges 0): capping dangling bonds with {anion_lig}...")
+        cfg.charges[anion_lig] = 0
+        syms, pts, covalent_capping_report = cap_dangling_bonds(
+            syms, pts, struct, anion_lig, verbose=args.verbose,
+        )
+
     if output_layer_planes is not None:
         syms, pts = _perform_core_shell_swapping_and_rebalance(
             syms,
@@ -1122,6 +1136,8 @@ def _run_passivation_and_write_outputs(
         extra["alloying_ledger"] = alloying_ledger
     if surface_reconstruction_ledger:
         extra["surface_reconstruction_ledger"] = surface_reconstruction_ledger
+    if covalent_capping_report is not None:
+        extra["covalent_capping"] = covalent_capping_report
     if facet_geometry_input is not None:
         extra.update(_facet_geometry_entries(
             syms, pts, out_order, core_ref_pts, facet_geometry_input,
