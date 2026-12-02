@@ -46,7 +46,8 @@ from .stack import (
 )
 from .twin_workflow import apply_single_material_twins
 from .facet_reconstruction import reconstruct_polar_facets
-from .covalent_capping import cap_dangling_bonds, is_covalent
+from .covalent_capping import cap_dangling_bonds
+from .bonding import classify_bonding, resolve_passivation_mode
 
 # A custom logging handler that forces a flush after every message.
 class FlushingStreamHandler(logging.StreamHandler):
@@ -255,9 +256,19 @@ def _print_single_material_summary(
     title: str = None,
     *,
     ligand_exchange_charge_ledger=None,
+    neutral: bool = False,
 ):
     from collections import Counter
     cnt = Counter(symbols)
+    if neutral:
+        # covalent / metallic: charges are termination labels, not ionic charges
+        if title:
+            print(f"\n### {title} ###")
+        for el, n in sorted(cnt.items()):
+            label = "cap" if el == ligand_symbol else "atoms"
+            print(f"number of {el} {label}: {n}")
+        print("\nTotal Charge = +0")
+        return
 
     n_ligand  = cnt.get(ligand_symbol, 0)
 
@@ -769,6 +780,8 @@ def _run_passivation_and_write_outputs(
     stack_passivation: bool = False,
     facet_geometry_input: dict | None = None,
     faceless_roles: bool = False,
+    passivation_mode: str = "ionic",
+    bonding_report: dict | None = None,
 ):
     prefix = os.path.splitext(args.out)[0]
 
@@ -789,31 +802,44 @@ def _run_passivation_and_write_outputs(
             print(f"\n[7] Writing initial cut XYZ to {prefix}_cut.xyz")
         write_xyz(f"{prefix}_cut.xyz", syms, center_coords(pts) if args.center else pts)
 
-    if args.verbose:
-        print("\n[8] Balancing charge stepwise (outer anions first; then add/remove ligands if needed)...")
-    syms, pts = charge_balance_iterative(
-        syms, pts,
-        cfg.charges, anion_lig,
-        verbose=args.verbose,
-        planes=planes,
-        surf_tol=cfg.passivation.surf_tol,
-        cif_path=cif_path,
-        positive_q_strategy=args.positive_q_mode,
-        write_all=args.write_all,
-        prefix=prefix,
-        experimental_exhausted_positive_q_fallback=bool(
-            getattr(cfg, "experimental", {}).get("exhausted_positive_q_fallback", False)
-        ),
-        pair_cuts_override=pair_cuts_override,
-        region_masks=region_masks,
-        stack_passivation=stack_passivation,
-        prepass_mode=cfg.passivation.prepass_mode,
-        prepass_min_cn_terrace=cfg.passivation.prepass_min_cn_terrace,
-        prepass_min_cn_edge=cfg.passivation.prepass_min_cn_edge,
-        prepass_min_cn_vertex=cfg.passivation.prepass_min_cn_vertex,
-        include_sublayer=cfg.passivation.include_sublayer,
-        prepass_role_ignore_planes=role_ignore_planes,
-    )
+    covalent_capping_report = None
+    if passivation_mode == "covalent":
+        # No charge moves in an 8-N network: every dangling bond holds one
+        # electron and takes one cap (H), whatever the facet.
+        if args.verbose:
+            print(f"\n[8] Covalent crystal: capping dangling bonds with {anion_lig} (no charge balance)...")
+        syms, pts, covalent_capping_report = cap_dangling_bonds(
+            syms, pts, struct, anion_lig, verbose=args.verbose,
+        )
+    elif passivation_mode == "bare":
+        if args.verbose:
+            print("\n[8] Metallic crystal: no charge balance, no caps (bare dot)")
+    else:
+        if args.verbose:
+            print("\n[8] Balancing charge stepwise (outer anions first; then add/remove ligands if needed)...")
+        syms, pts = charge_balance_iterative(
+            syms, pts,
+            cfg.charges, anion_lig,
+            verbose=args.verbose,
+            planes=planes,
+            surf_tol=cfg.passivation.surf_tol,
+            cif_path=cif_path,
+            positive_q_strategy=args.positive_q_mode,
+            write_all=args.write_all,
+            prefix=prefix,
+            experimental_exhausted_positive_q_fallback=bool(
+                getattr(cfg, "experimental", {}).get("exhausted_positive_q_fallback", False)
+            ),
+            pair_cuts_override=pair_cuts_override,
+            region_masks=region_masks,
+            stack_passivation=stack_passivation,
+            prepass_mode=cfg.passivation.prepass_mode,
+            prepass_min_cn_terrace=cfg.passivation.prepass_min_cn_terrace,
+            prepass_min_cn_edge=cfg.passivation.prepass_min_cn_edge,
+            prepass_min_cn_vertex=cfg.passivation.prepass_min_cn_vertex,
+            include_sublayer=cfg.passivation.include_sublayer,
+            prepass_role_ignore_planes=role_ignore_planes,
+        )
 
     surface_reconstruction_spec = getattr(
         getattr(cfg, "post_treatment", None),
@@ -821,7 +847,7 @@ def _run_passivation_and_write_outputs(
         cfg.facet_reconstruction,
     )
     surface_reconstruction_ledger: dict = {}
-    if surface_reconstruction_spec.enabled:
+    if surface_reconstruction_spec.enabled and passivation_mode == "ionic":
         from functools import partial
         balance_fn = partial(
             charge_balance_iterative,
@@ -845,19 +871,6 @@ def _run_passivation_and_write_outputs(
             write_all=args.write_all,
             prefix=prefix,
             ledger=surface_reconstruction_ledger,
-        )
-
-    # Covalent crystals (every native charge 0: diamond, Si, Ge) leave charge
-    # balance with nothing to do; cap their dangling bonds instead.
-    covalent_capping_report = None
-    if output_layer_planes is None and is_covalent(
-        sorted({site.specie.symbol for site in struct}), cfg.charges
-    ):
-        if args.verbose:
-            print(f"\n[8c] Covalent crystal (all charges 0): capping dangling bonds with {anion_lig}...")
-        cfg.charges[anion_lig] = 0
-        syms, pts, covalent_capping_report = cap_dangling_bonds(
-            syms, pts, struct, anion_lig, verbose=args.verbose,
         )
 
     if output_layer_planes is not None:
@@ -1138,6 +1151,8 @@ def _run_passivation_and_write_outputs(
         extra["surface_reconstruction_ledger"] = surface_reconstruction_ledger
     if covalent_capping_report is not None:
         extra["covalent_capping"] = covalent_capping_report
+    if bonding_report is not None:
+        extra["bonding"] = {**bonding_report, "passivation_mode": passivation_mode}
     if facet_geometry_input is not None:
         extra.update(_facet_geometry_entries(
             syms, pts, out_order, core_ref_pts, facet_geometry_input,
@@ -1146,7 +1161,9 @@ def _run_passivation_and_write_outputs(
             origin=(-np.mean(np.asarray(pts, float), axis=0) if args.center and len(pts) else np.zeros(3)),
             verbose=args.verbose,
         ))
-    write_manifest(prefix, syms, cfg.charges, extra=extra)
+    # Covalent/metallic: the charges only label terminations; the dot is neutral.
+    manifest_charges = cfg.charges if passivation_mode == "ionic" else {k: 0 for k in cfg.charges}
+    write_manifest(prefix, syms, manifest_charges, extra=extra)
 
     return syms, pts, ligand_exchange_charge_ledger
 
@@ -2072,6 +2089,27 @@ def main(argv: List[str] | None = None) -> int:
     if args.verbose:
         print("\n[1] Reading CIF structure...")
     struct = Structure.from_file(args.cif)
+    bonding = classify_bonding(struct)
+    passivation_mode = resolve_passivation_mode(cfg.passivation.mode, bonding)
+    if passivation_mode != "ionic":
+        native = sorted({site.specie.symbol for site in struct})
+        if passivation_mode == "covalent":
+            # Electronegativity labels (+1 less, -1 more electronegative) let the
+            # facet code tell Si- from C-terminated {111}; caps carry no charge.
+            from .bonding import _label_charges
+            from pymatgen.core import Element
+            labels = bonding.label_charges or _label_charges(native, Element)
+            anion_lig = cfg.passivation.cap
+            cfg.charges[anion_lig] = 0
+        else:
+            labels = {el: 0 for el in native}
+        overridden = {el: cfg.charges[el] for el in native if el in cfg.charges and cfg.charges[el] != labels[el]}
+        cfg.charges.update(labels)
+        if args.verbose or overridden:
+            print(
+                f"[bonding] {bonding.kind}: {bonding.reason} -> passivation mode '{passivation_mode}'"
+                + (f"; charges {overridden} replaced by termination labels {labels}" if overridden else "")
+            )
     _validate_ligand_not_native([args.cif], anion_lig)
     material_label = _material_label_from_cif_or_structure(
         args.cif,
@@ -2306,6 +2344,8 @@ def main(argv: List[str] | None = None) -> int:
             material_label=material_label,
             facet_geometry_input=geometry_input,
             faceless_roles=cfg.shape_mode != "sphere",
+            passivation_mode=passivation_mode,
+            bonding_report=bonding.as_dict(),
         )
 
         if multiple_variants and variant_label == variants[0][0]:
@@ -2330,6 +2370,7 @@ def main(argv: List[str] | None = None) -> int:
                 anion_lig,
                 title=title,
                 ligand_exchange_charge_ledger=ligand_exchange_charge_ledger,
+                neutral=passivation_mode != "ionic",
             )
 
     if skipped_variants:

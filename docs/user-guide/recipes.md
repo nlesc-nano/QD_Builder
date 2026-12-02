@@ -178,6 +178,25 @@ used for the QDSpace library. The model is described in
 Whether excess metal is removed or compensated with extra ligands is
 chosen on the command line with `--positive-q-mode remove|add`.
 
+The builder first classifies the bulk crystal from the CIF (see
+{ref}`theory-covalent-metallic`). Ionic crystals (CdSe, InP, PbS, CsPbBr₃)
+go through the charge balance above. Covalent crystals, whose atoms obey
+the 8−N rule (diamond, Si, Ge, 3C-SiC), skip it: every dangling bond is
+capped with one `cap` atom, H by default, and the charges in the recipe
+only label the two {111} terminations. Metals (Pd, Au, Pt) are left bare.
+`mode` overrides the classification:
+
+```yaml
+passivation:
+  ligand: Cl        # ionic placeholder; ignored for covalent and metallic crystals
+  cap: H            # covalent crystals: atom on each dangling bond
+  mode: auto        # auto | ionic | covalent | bare
+```
+
+For a covalent binary, `termination: cation_rich` selects the face that
+ends on the less electronegative species (Si in SiC) and `anion_rich` the
+face that ends on the more electronegative one (C).
+
 ## Symmetry
 
 ```yaml

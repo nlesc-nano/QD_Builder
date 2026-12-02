@@ -173,6 +173,42 @@ differ.
   {100}-terminated cubes used in the library are neutral after cation
   removal alone and need no added ligand {cite:p}`bodnarchuk2019`.
 
+(theory-covalent-metallic)=
+## Covalent and metallic crystals
+
+Charge balance assumes that surface atoms carry a net charge. That depends
+on how the crystal bonds, and the builder decides it from the CIF alone.
+For every species it compares the bulk coordination with the number of
+s+p valence electrons $N_v$:
+
+$$
+\mathrm{CN}_{\text{bulk}}(X) = 8 - N_v(X) \quad \text{for every species } X .
+$$
+
+When this 8−N rule holds, each atom puts exactly one electron into each of
+its bonds, no charge moves between atoms, and a broken bond holds exactly
+one electron. One H atom completes it and the dot stays neutral: diamond,
+Si, Ge and α-Sn, 3C and hexagonal SiC, SiGe, Se and Te chains, black P. In
+a tetrahedral III-V or II-VI crystal an atom puts $N_v/4$ electrons into
+each bond (Ga 3/4, As 5/4, Cd 1/2, Se 3/2), so its dangling bonds carry a
+net charge and need the ionic treatment. The electronegativity difference
+does not separate the two cases (GaAs 0.37, SiC 0.65); the electron count
+does.
+
+Covalent crystals skip the prepass and the charge loop. Atoms with fewer
+than two bulk bonds are removed, and each missing bulk bond (direction
+from the CIF) gets one cap at the X–cap bond length (C–H 1.09, Si–H 1.48,
+Ge–H 1.53 Å). Caps on neighbouring atoms that would overlap (the ideal
+{100} dihydride) become a 2×1 dimer. For a binary such as SiC the facet
+code receives +1 for the less and −1 for the more electronegative species,
+so the Si- and C-terminated {111} faces are resolved exactly as the
+cation- and anion-rich faces of an ionic crystal; these labels are never
+used as charges.
+
+Crystals in which every species is a metal and the 8−N rule fails (Pd, Au,
+Pt, β-Sn) are built bare. Everything else is ionic. `passivation.mode`
+overrides the choice.
+
 ## Parameters
 
 | Parameter | Default | Effect |

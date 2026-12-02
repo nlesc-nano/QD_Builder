@@ -264,6 +264,10 @@ class PassivationSpec:
     prepass_min_cn_edge: int = 3
     prepass_min_cn_vertex: int = 3
     include_sublayer: bool = False
+    # auto|ionic|covalent|bare: auto classifies the CIF (bonding.classify_bonding)
+    mode: str = "auto"
+    # cap atom on the dangling bonds of a covalent crystal
+    cap: str = "H"
     neutral_ligands: NeutralLigandPostTreatSpec = field(
         default_factory=NeutralLigandPostTreatSpec
     )

@@ -1,9 +1,9 @@
 # nanocrystal_builder/covalent_capping.py
-"""Cap the dangling bonds of a covalent (all charges 0) nanocrystal.
+"""Cap the dangling bonds of a covalent (8-N network) nanocrystal.
 
-Charge balance has nothing to do for crystals such as diamond, Si or Ge:
-every species carries charge 0, so no placeholder anion is ever added and
-the cut keeps its dangling bonds.  This module terminates them instead:
+Covalent crystals (bonding.classify_bonding: diamond, Si, Ge, SiC) need no
+charge balance: every broken bond holds one electron, and without caps
+the cut keeps its dangling bonds.  This module terminates them:
 
 1. atoms left with fewer than ``min_cn`` bulk bonds are removed (repeated
    until stable), so no CH3-like groups hang off corners;
@@ -27,7 +27,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.spatial import cKDTree
 
-__all__ = ["is_covalent", "cap_bond_length", "cap_dangling_bonds"]
+__all__ = ["cap_bond_length", "cap_dangling_bonds"]
 
 # Cordero et al. (2008) covalent radii, Angstrom.
 _COVALENT_RADIUS = {
@@ -46,13 +46,7 @@ _BOND_LENGTH = {
 
 _MATCH_TOL = 0.35        # Angstrom: a present neighbour sits on a bulk vector
 _HH_CLASH = 1.5          # Angstrom: caps on different atoms closer than this clash
-_DIMER_STRETCH = 1.05    # dimer bond = 1.05 x bulk bond (C 1.62, Si 2.47)
-
-
-def is_covalent(species: Sequence[str], charges: Dict[str, float]) -> bool:
-    """True when every native species of the crystal has charge 0."""
-    species = list(species)
-    return bool(species) and all(float(charges.get(s, 0)) == 0.0 for s in species)
+_DIMER_STRETCH = 1.05    # dimer bond = 1.05 x covalent-radius sum (C-C 1.60, Si-Si 2.33)
 
 
 def cap_bond_length(element: str, cap: str) -> float:
@@ -180,7 +174,9 @@ def cap_dangling_bonds(
             dropped.update((a, b))
             rij = pts_n[j] - pts_n[i]
             dist = float(np.linalg.norm(rij))
-            target = _DIMER_STRETCH * d_nn
+            ri = _COVALENT_RADIUS.get(syms_n[i])
+            rj = _COVALENT_RADIUS.get(syms_n[j])
+            target = _DIMER_STRETCH * (ri + rj) if ri and rj else _DIMER_STRETCH * d_nn
             if dist > target:
                 shift = rij / dist * (dist - target) / 2
                 pts_n[i] = pts_n[i] + shift
