@@ -18,7 +18,7 @@ from .nc_types import (
     LigandExchangePass, LigandExchangePostTreatSpec,
     AlloyingPass, AlloyingPostTreatSpec,
     ZTypeDisplacementPass, ZTypeDisplacementPostTreatSpec,
-    ZTypeLigandPass, ZTypeLigandPostTreatSpec, ZTypeTargetSpec,
+    ZTypeLigandPass, ZTypeLigandPostTreatSpec, ZTypeTargetSpec, LatticeUnitPass, LatticeUnitSpec,
     SurfaceReconstructionSpec, PostTreatmentSpec,
     NeutralExchangePass, NeutralExchangePostTreatSpec,
 )
@@ -468,6 +468,9 @@ def _parse_neutral_ligands(raw) -> NeutralLigandPostTreatSpec:
             )
         if target_count <= 0 and ratio <= 0.0:
             continue
+        max_per_host = int(entry.get("max_per_host", 1))
+        if max_per_host < 1:
+            raise ValueError(f"neutral_ligands.passes[{i}].max_per_host must be >= 1")
         passes.append(NeutralLigandPass(
             target=target,
             smiles=smiles,
@@ -475,6 +478,7 @@ def _parse_neutral_ligands(raw) -> NeutralLigandPostTreatSpec:
             ratio=ratio,
             target_count=target_count,
             target_symbol=target_symbol,
+            max_per_host=max_per_host,
         ))
 
     # -- Shared placement options --
@@ -859,6 +863,40 @@ def _surface_reconstruction_from_legacy(raw, *, default_ligand: str) -> SurfaceR
     return _parse_surface_reconstruction(sr_raw, default_ligand=default_ligand)
 
 
+def _parse_lattice_units(raw, charges) -> LatticeUnitSpec:
+    """lattice_units: {passes: [{cation: Cs, anion: Br, count: 3, distribution: uniform}], seed}"""
+    if raw is None:
+        return LatticeUnitSpec()
+    if not isinstance(raw, dict):
+        raise TypeError("post_treatment.lattice_units must be a mapping")
+    unknown = set(raw) - {"enabled", "passes", "seed"}
+    if unknown:
+        raise ValueError(f"post_treatment.lattice_units: unknown keys {sorted(unknown)}")
+    if not bool(raw.get("enabled", True)):
+        return LatticeUnitSpec()
+    passes = []
+    for i, e in enumerate(raw.get("passes") or []):
+        if not isinstance(e, dict):
+            raise TypeError(f"lattice_units.passes[{i}] must be a mapping")
+        bad = set(e) - {"cation", "anion", "count", "distribution"}
+        if bad:
+            raise ValueError(f"lattice_units.passes[{i}]: unknown keys {sorted(bad)}")
+        cat, an = str(e.get("cation", "")).strip(), str(e.get("anion", "")).strip()
+        qc, qa = int(charges.get(cat, 0) or 0), int(charges.get(an, 0) or 0)
+        if qc <= 0 or qa >= 0 or qc % abs(qa):
+            raise ValueError(f"lattice_units.passes[{i}]: {cat}/{an} must be a cation and an anion "
+                             "whose charges make a neutral unit")
+        count = int(e.get("count", 1))
+        if count < 0:
+            raise ValueError(f"lattice_units.passes[{i}].count must be >= 0")
+        dist = str(e.get("distribution", "uniform")).strip().lower()
+        if dist not in {"uniform", "random"}:
+            raise ValueError(f"lattice_units.passes[{i}].distribution must be uniform or random")
+        if count:
+            passes.append(LatticeUnitPass(cation=cat, anion=an, count=count, distribution=dist))
+    return LatticeUnitSpec(enabled=bool(passes), passes=tuple(passes), seed=int(raw.get("seed", 1337)))
+
+
 def _parse_z_type_target(raw) -> ZTypeTargetSpec:
     """z_type_target: {target_total: k, per_family: {"111B": 2, "edge": 1}, complex, distribution}"""
     if raw is None:
@@ -872,9 +910,9 @@ def _parse_z_type_target(raw) -> ZTypeTargetSpec:
         return ZTypeTargetSpec()
     if raw.get("target_total") is None:
         raise ValueError("post_treatment.z_type_target.target_total is required")
+    # Signed: a ternary core (ABX3) counts k = N_A - N_B, negative on
+    # B-salt-rich dots; a binary core's target is checked >= 0 at build time.
     total = int(raw["target_total"])
-    if total < 0:
-        raise ValueError("post_treatment.z_type_target.target_total must be >= 0")
     fam_raw = raw.get("per_family") or {}
     if not isinstance(fam_raw, dict):
         raise TypeError("post_treatment.z_type_target.per_family must be a mapping family -> weight")
@@ -988,6 +1026,7 @@ def _parse_post_treatment(raw, *, pass_cfg: dict, charges: Dict[str, int], defau
 
     z_type_ligands = _parse_z_type_ligands(raw.get("z_type_ligands", raw.get("z-type-ligands")))
     z_type_target = _parse_z_type_target(raw.get("z_type_target", raw.get("z-type-target")))
+    lattice_units = _parse_lattice_units(raw.get("lattice_units", raw.get("lattice-units")), charges)
     if z_type_target.enabled and (z_type_ligands.enabled or z_type_displacement.enabled):
         raise ValueError("post_treatment.z_type_target sets the Z-type units itself: "
                          "drop z_type_ligands and z_type_displacement")
@@ -1008,6 +1047,7 @@ def _parse_post_treatment(raw, *, pass_cfg: dict, charges: Dict[str, int], defau
         neutral_exchange=neutral_exchange,
         z_type_ligands=z_type_ligands,
         z_type_target=z_type_target,
+        lattice_units=lattice_units,
     )
 
 
@@ -1045,9 +1085,17 @@ def parse_yaml_config(path: str) -> Config:
 
     # Build the passivation spec.
     prepass_mode = str(pass_cfg.get("prepass_mode", "standard")).strip().lower()
-    prepass_min_cn_terrace = int(pass_cfg.get("prepass_min_cn_terrace", 3))
-    prepass_min_cn_edge = int(pass_cfg.get("prepass_min_cn_edge", 3))
-    prepass_min_cn_vertex = int(pass_cfg.get("prepass_min_cn_vertex", 1 if prepass_mode == "role-aware" else 3))
+    prepass_cn_mode = str(pass_cfg.get("prepass_cn_mode", "absolute")).strip().lower()
+    if prepass_cn_mode not in ("absolute", "fraction"):
+        raise ValueError(f"passivation.prepass_cn_mode must be absolute or fraction, got {prepass_cn_mode!r}")
+    # fraction mode: thresholds are fractions of the bulk CN, kept as floats
+    _cn = float if prepass_cn_mode == "fraction" else int
+    prepass_min_cn_terrace = _cn(pass_cfg.get("prepass_min_cn_terrace", 3))
+    prepass_min_cn_edge = _cn(pass_cfg.get("prepass_min_cn_edge", 3))
+    prepass_min_cn_vertex = _cn(pass_cfg.get("prepass_min_cn_vertex", 1 if prepass_mode == "role-aware" else 3))
+    if prepass_cn_mode == "fraction" and any(
+            not 0.0 <= v <= 1.0 for v in (prepass_min_cn_terrace, prepass_min_cn_edge, prepass_min_cn_vertex)):
+        raise ValueError("passivation.prepass_cn_mode: fraction needs prepass_min_cn_* between 0 and 1")
     include_sublayer = bool(pass_cfg.get("include_sublayer", False))
     passivation_mode = str(pass_cfg.get("mode", "auto")).strip().lower()
     if passivation_mode not in ("auto", "ionic", "covalent", "bare"):
@@ -1063,6 +1111,7 @@ def parse_yaml_config(path: str) -> Config:
         prepass_min_cn_terrace=prepass_min_cn_terrace,
         prepass_min_cn_edge=prepass_min_cn_edge,
         prepass_min_cn_vertex=prepass_min_cn_vertex,
+        prepass_cn_mode=prepass_cn_mode,
         include_sublayer=include_sublayer,
         mode=passivation_mode,
         cap=covalent_cap,

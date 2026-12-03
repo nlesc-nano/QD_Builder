@@ -108,6 +108,7 @@ def post_treat(
             prepass_min_cn_terrace=cfg.passivation.prepass_min_cn_terrace,
             prepass_min_cn_edge=cfg.passivation.prepass_min_cn_edge,
             prepass_min_cn_vertex=cfg.passivation.prepass_min_cn_vertex,
+            prepass_cn_mode=cfg.passivation.prepass_cn_mode,
             include_sublayer=cfg.passivation.include_sublayer,
             ledger=charge_balance_ledger,
             lattice_substitution_ledger=prepass_lattice_substitution_ledger,

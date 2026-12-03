@@ -71,6 +71,7 @@ absent.
 | `ff` | `uff` | force field for conformers |
 | `passes[].target` | required | `cation`, `anion` or `both` |
 | `passes[].target_symbol` | none | restrict to one element |
+| `passes[].max_per_host` | 1 | ligands one host atom may take, on its distinct open sites (e.g. PbBr₂ with $n$ TOPO) |
 | `passes[].smiles` | required | the neutral molecule |
 | `passes[].ratio` / `target_count` | 1.0 / 0 | fraction or number of open sites |
 | `passes[].distribution` | `random` | `random`, `uniform` or `segmented` |

@@ -16,7 +16,7 @@ stack (core/shell) recipe.
 | `size_unit_cells` | number, 3-list or string | none | e.g. `2`, `[2, 2, 1]`, `"2 2 1"` |
 | `facet_distances` | map family → Å | none | replaces `facets` and the size, see {ref}`facet-distances` |
 | `target` | map | none | with `facet_distances`: `{m, w, centres, roundings, max_builds}`, see {ref}`target-mode` |
-| `post_treatment.z_type_target` | map | none | `{target_total, per_family, complex, distribution}`, see {ref}`z-type-target` |
+| `post_treatment.z_type_target` | map | none | `{target_total, per_family, complex, distribution}`, see {ref}`z-type-target`; `target_total` is signed for ABX₃ cores |
 | `shape` | map | Wulff, aspect (1,1,1) | see below |
 | `construction_origin` | map | behaves like `all` | see below |
 | `symmetry.proper_rotations_only` | bool | `true` | |
@@ -67,6 +67,7 @@ forms `{"100": 1.0, "111": 1.2}` and `[["100", 1.0]]` are also accepted.
 | `prepass_min_cn_terrace` | 3 | |
 | `prepass_min_cn_edge` | 3 | |
 | `prepass_min_cn_vertex` | 3 (1 if role-aware) | |
+| `prepass_cn_mode` | `absolute` | `fraction`: the three thresholds are fractions (0–1) of each cation's bulk CN, see {ref}`theory-two-cations` |
 | `include_sublayer` | `false` | also passivate sublayer cations |
 | `neutral_ligands` | disabled | legacy location of the L-type block |
 
@@ -86,7 +87,8 @@ accepts `ratio` (0–1, default 1.0), `target_count` (alias `count`, default
 | `neutral_exchange` | `cation`, `anion`, `anion_count`, `exchange_type` (`mxn`, `zwitterion`, `l_type`), `smiles` | {ref}`post-neutral-exchange` |
 | `ligand_exchange` | `replace`, `smiles`, `charge`, `replace_charge`; block keys `ff` | {ref}`post-x-type` |
 | `z_type_ligands` | `complex` (MXₙ formula or ionic SMILES), `target_symbol`; block key `ff` | {ref}`post-z-type-ligands` |
-| `neutral_ligands` | `target` (`cation`, `anion`, `both`), `target_symbol`, `smiles`; block key `ff` | {ref}`post-l-type` |
+| `neutral_ligands` | `target` (`cation`, `anion`, `both`), `target_symbol`, `smiles`, `max_per_host` (default 1); block key `ff` | {ref}`post-l-type` |
+| `lattice_units` | `cation`, `anion`, `count`, `distribution` (`uniform`, `random`) | {ref}`lattice-units` |
 
 ## Twins
 
