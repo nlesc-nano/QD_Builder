@@ -1096,9 +1096,11 @@ def neutral_ligand_host_sites(
     target: str = "both",
     target_symbol: Optional[str] = None,
     cuts: Optional[PairCuts] = None,
+    max_per_host: int = 1,
 ) -> List[dict]:
     """
-    Free L-type sites a neutral-ligand pass can fill, one per host atom.
+    Free L-type sites a neutral-ligand pass can fill, up to `max_per_host`
+    per host atom (default one).
 
     Undercoordinated native surface atoms (CN below bulk, counting X-type
     ligands as neighbours) give CIF virtual sites; sites already holding a
@@ -1200,14 +1202,17 @@ def neutral_ligand_host_sites(
 
     # Option 1: Strictly Limit to One Ligand Per Surface Atom (Maximum Steric Protection)
     # Ensure that each surface host atom is associated with at most one selected virtual site.
+    # max_per_host > 1: a host may keep several of its open sites (a PbBr2
+    # with n TOPO); the sites of one host are distinct CIF directions.
     unique_host_sites = []
-    passivated_hosts = set()
+    host_load: Dict[int, int] = {}
+    cap = max(1, int(max_per_host))
     for site in merged_cif_sites:
-        if any(h in passivated_hosts for h in site["hosts"]):
+        if any(host_load.get(h, 0) >= cap for h in site["hosts"]):
             continue
         unique_host_sites.append(site)
         for h in site["hosts"]:
-            passivated_hosts.add(h)
+            host_load[h] = host_load.get(h, 0) + 1
 
     if not unique_host_sites:
         print("  → No independent virtual sites available after steric host filtering. Skipping.")
@@ -1319,6 +1324,7 @@ def run_neutral_ligand_posttreatment(
             target=pass_spec.target,
             target_symbol=getattr(pass_spec, "target_symbol", None),
             cuts=cuts,
+            max_per_host=int(getattr(pass_spec, "max_per_host", 1) or 1),
         )
         if not unique_host_sites:
             continue

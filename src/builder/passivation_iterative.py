@@ -43,6 +43,7 @@ from .passivation import (
     _bond_neighbor_indices,
 )
 from .io_utils import write_xyz, center_coords
+from . import ternary as _tern
 
 # Role ranks: 0=unique, 1=edge, 2=vertex
 ROLE_ORDER_VEU = ["unique", "edge", "vertex"]
@@ -116,6 +117,7 @@ def _surface_low_cn_cations_remain(
     prepass_min_cn_terrace: int = 2,
     prepass_min_cn_edge: int = 2,
     prepass_min_cn_vertex: int = 2,
+    min_cn_by_species: Optional[Dict[str, Tuple[int, int, int]]] = None,
 ) -> bool:
     outer_thr = 0.35 * surf_tol
     edges_by_facet = verts_by_facet = None
@@ -152,6 +154,8 @@ def _surface_low_cn_cations_remain(
                 min_cn = prepass_min_cn_vertex
         else:
             min_cn = 3
+        if min_cn_by_species and s in min_cn_by_species:
+            min_cn = min_cn_by_species[s][role]
 
         if cation_cn >= min_cn:
             continue
@@ -508,6 +512,43 @@ def _get_uv(frames: List[Plane], fid: int, idx: int, pts: NDArray[np.float64], c
     return uv
 
 
+def _drop_framework_orphans(
+    symbols: List[str],
+    pts: NDArray[np.float64],
+    charges: Dict[str, int],
+    ligand: str,
+    pair_cuts: Optional[PairCuts],
+    removed_elem: str,
+    removed_at: NDArray[np.float64],
+    *,
+    verbose: bool = True,
+    atom_regions: Optional[List[int]] = None,
+) -> Tuple[List[str], NDArray[np.float64]]:
+    """
+    Multi-cation cores only (ABX3): after a framework cation (Pb2+) is
+    removed, its anions of the placeholder's charge (Br-) that no longer bond
+    to any framework cation go with it, so the removal takes out a neutral
+    PbBr2-like unit instead of leaving Br- held only by Cs+. Binary cores
+    return unchanged.
+    """
+    if not _tern.multi_cation(symbols + [removed_elem], charges, ligand):
+        return symbols, pts
+    if removed_elem not in _tern.framework_cations(symbols + [removed_elem], charges, ligand):
+        return symbols, pts
+    rc = max((_pair_cut_calibrated(removed_elem, a, pair_cuts)
+              for a in _tern.relabel_anions(charges, ligand) | {ligand}), default=3.5)
+    orph = _tern.orphan_relabel_anions(symbols, pts, charges, ligand, pair_cuts, near=removed_at, near_r=rc + 0.1)
+    if not orph:
+        return symbols, pts
+    before = _total_Q(symbols, charges)
+    gone = [symbols[j] for j in orph]
+    symbols, pts = _tern.drop_atoms(symbols, pts, orph, atom_regions)
+    if verbose:
+        print(f"   ↳ removed {len(orph)} {'/'.join(sorted(set(gone)))} left without a {removed_elem} "
+              f"| Q:{before:+d}→{_total_Q(symbols, charges):+d}")
+    return symbols, pts
+
+
 # ---------- PRIORITY 1: swap native surface anions with CN<=2 to ligand X- ----------
 def _priority1_swap_undercoord_anions_once(
     symbols: List[str],
@@ -591,6 +632,7 @@ def _priority2_remove_low_cn_cation_once(
     prepass_min_cn_vertex: int = 2,
     role_ignore_planes: Optional[Collection[int]] = None,
     lattice_substitution_ledger: Optional[List[dict]] = None,
+    min_cn_by_species: Optional[Dict[str, Tuple[int, int, int]]] = None,
 ) -> Tuple[bool, List[str], NDArray[np.float64]]:
     use_stack = stack_passivation
     cands: List[Tuple] = []
@@ -632,6 +674,8 @@ def _priority2_remove_low_cn_cation_once(
                 min_cn = prepass_min_cn_vertex
         else:
             min_cn = 3
+        if min_cn_by_species and s in min_cn_by_species:
+            min_cn = min_cn_by_species[s][role]
 
         if cation_cn >= min_cn:
             continue
@@ -713,12 +757,17 @@ def _priority2_remove_low_cn_cation_once(
         print(f"remove {symbols[i]}#{i} (CN={int(cn_bi[i])}, role={ROLE_ORDER_VEU[role_rank]}, facet={fid}, depth={depth:.2f} Å)")
     _record_uv_allfacets(i, pts, frames, surf_tol, uv_taken, edit_count_facet)
     reg_removed = _atom_region_index(i, region_masks, atom_regions)
+    removed_at = pts[i].copy()
     removed_elem = symbols.pop(i)
     pts = np.delete(pts, i, axis=0)
     if atom_regions is not None:
         atom_regions.pop(i)
     symbols, pts, _ = _prune_orphan_ligands(
         symbols, pts, charges, ligand, pair_cuts, verbose=verbose, atom_regions=atom_regions
+    )
+    symbols, pts = _drop_framework_orphans(
+        symbols, pts, charges, ligand, pair_cuts, removed_elem, removed_at,
+        verbose=verbose, atom_regions=atom_regions,
     )
     if use_stack and region_removals is not None:
         region_removals[reg_removed] = region_removals.get(reg_removed, 0) + 1
@@ -848,6 +897,11 @@ def _priority3_balance_negative_q(
         symbols, pts, planes_raw, charges, ligand, surf_tol, pair_cuts,
         ignore_deficit=stack_passivation,
     )
+    # A native anion with the ligand's charge (Br- with a Cl- placeholder)
+    # would only change element: the swap cannot move Q, so it is no move.
+    relabel = _tern.relabel_anions(charges, ligand)
+    if relabel:
+        cand = [c for c in cand if symbols[int(c.get("idx", -1))] not in relabel]
     if not cand:
         return False, symbols, pts
 
@@ -919,14 +973,25 @@ def _priority3_balance_positive_q_remove(
     atom_regions: Optional[List[int]] = None,
     cif_path: Optional[str] = None,
     lattice_substitution_ledger: Optional[List[dict]] = None,
+    a_site_only: bool = False,
 ) -> Tuple[bool, List[str], NDArray[np.float64]]:
+    """
+    `a_site_only` (multi-cation cores, ABX3): only outer cations of the lowest
+    charge (Cs+) whose charge fits Q; nothing else. Without it, the general
+    order over all outer cations.
+    """
     outer_thr = 0.35 * surf_tol
     true_bulk_cn = derive_true_bulk_cn_from_cif(cif_path, charges, pair_cuts=pair_cuts) if cif_path else None
     bulk_map = bulk_cn_opposite_by_interior(symbols, pts, planes_raw, surf_tol, charges, pair_cuts=pair_cuts, true_bulk_cn=true_bulk_cn)
 
     cands_by_cn: Dict[int, List[Tuple[int, float, float, int, int, int]]] = {}
+    a_sites = _tern.a_site_cations(symbols, charges, ligand) if a_site_only else set()
+    q_now = _total_Q(symbols, charges)
     inc_all = _incident_facets_all(pts, frames, surf_tol)
     surface_cations = [i for i in inc_all.rows if charges.get(symbols[i], 0) > 0]
+    if a_site_only:
+        surface_cations = [i for i in surface_cations
+                           if symbols[i] in a_sites and int(charges[symbols[i]]) <= q_now]
     protected = _ligand_protected_cation_mask(symbols, pts, charges, ligand, pair_cuts, candidates=surface_cations)
     for i in surface_cations:
         s = symbols[i]
@@ -975,12 +1040,17 @@ def _priority3_balance_positive_q_remove(
         if verbose:
             print(f"remove {symbols[i]}#{i} (CN={cn_tier}, role={role_name}, facet={fid}, shell=outer, depth={depth:.2f} Å, deficit={deficit})")
         _record_uv_allfacets(i, pts, frames, surf_tol, uv_taken, edit_count_facet)
+        removed_at = pts[i].copy()
         removed_elem = symbols.pop(i)
         pts = np.delete(pts, i, axis=0)
         if atom_regions is not None:
             atom_regions.pop(i)
         symbols, pts, _ = _prune_orphan_ligands(
             symbols, pts, charges, ligand, pair_cuts, verbose=verbose, atom_regions=atom_regions
+        )
+        symbols, pts = _drop_framework_orphans(
+            symbols, pts, charges, ligand, pair_cuts, removed_elem, removed_at,
+            verbose=verbose, atom_regions=atom_regions,
         )
         after = _total_Q(symbols, charges)
         if verbose:
@@ -2079,6 +2149,7 @@ def charge_balance_iterative(
     prepass_role_ignore_planes: Optional[Collection[int]] = None,
     ledger: Optional[List[dict]] = None,
     lattice_substitution_ledger: Optional[List[dict]] = None,
+    prepass_cn_mode: str = "absolute",
 ) -> Tuple[List[str], NDArray[np.float64]]:
     # Calibrate pair cuts from CIF once (robust bipartite ruler everywhere)
     pair_cuts = (
@@ -2086,6 +2157,22 @@ def charge_balance_iterative(
         if pair_cuts_override is not None
         else derive_pair_cuts_from_cif(cif_path, charges, safety=1.00)
     )
+    # prepass_cn_mode "fraction": the three thresholds are fractions of each
+    # cation's bulk CN from the CIF (Pb 6, Cs 12 in CsPbBr3), rounded up.
+    min_cn_by_species = None
+    if str(prepass_cn_mode).strip().lower() == "fraction":
+        import math
+        bulk = derive_true_bulk_cn_from_cif(cif_path, charges, pair_cuts=pair_cuts)
+        fr = (float(prepass_min_cn_terrace), float(prepass_min_cn_edge), float(prepass_min_cn_vertex))
+        if any(not (0.0 <= f <= 1.0) for f in fr):
+            raise ValueError("prepass_cn_mode 'fraction' needs prepass_min_cn_* between 0 and 1")
+        min_cn_by_species = {
+            el: tuple(int(math.ceil(f * n - 1e-9)) for f in fr)
+            for el, n in bulk.items() if charges.get(el, 0) > 0 and n > 0
+        }
+        if verbose:
+            print("prepass CN thresholds (terrace/edge/vertex) from bulk fractions: "
+                  + ", ".join(f"{el} {t}/{e}/{v}" for el, (t, e, v) in sorted(min_cn_by_species.items())))
     if verbose:
         # print a few key pairs if possible
         elems = sorted(set(symbols))
@@ -2122,10 +2209,24 @@ def charge_balance_iterative(
         prepass_min_cn_vertex=prepass_min_cn_vertex,
         role_ignore_planes=prepass_role_ignore_planes,
         lattice_substitution_ledger=lattice_substitution_ledger,
+        min_cn_by_species=min_cn_by_species,
     )
     symbols, pts, _ = _prune_orphan_ligands(
         symbols, pts, charges, ligand, pair_cuts, verbose=verbose, atom_regions=atom_regions
     )
+    # Multi-cation cores (ABX3) that come out of the cut negative: fill the
+    # empty A sites next to the dot's anions, so charge balance reaches Q = 0
+    # by removing A cations and never by adding halide. Binary cores skip.
+    if (_tern.multi_cation(symbols, charges, ligand) and _total_Q(symbols, charges) < 0
+            and prepass_mode != "none" and not stack_passivation):
+        a_el = _tern.a_site_cations(symbols, charges, ligand)
+        fill_cn = 3 if prepass_mode != "role-aware" else int(prepass_min_cn_terrace)
+        if min_cn_by_species:
+            fill_cn = max(min_cn_by_species.get(e, (fill_cn,))[0] for e in a_el)
+        symbols, pts, _n_fill = _tern.fill_a_sites(
+            symbols, pts, charges, ligand, pair_cuts, cif_path,
+            min_cn=max(1, int(fill_cn)), verbose=verbose, atom_regions=atom_regions,
+        )
     if not any(s != ligand for s in symbols):
         raise ValueError(
             f"surface prepass removed every native atom of the {n_cut}-atom cut "
@@ -2223,6 +2324,7 @@ def charge_balance_iterative(
             prepass_min_cn_vertex=prepass_min_cn_vertex,
             role_ignore_planes=prepass_role_ignore_planes,
             lattice_substitution_ledger=lattice_substitution_ledger,
+            min_cn_by_species=min_cn_by_species,
         )
         if progressed:
             continue
@@ -2256,6 +2358,7 @@ def charge_balance_iterative(
                     prepass_min_cn_terrace=prepass_min_cn_terrace,
                     prepass_min_cn_edge=prepass_min_cn_edge,
                     prepass_min_cn_vertex=prepass_min_cn_vertex,
+                    min_cn_by_species=min_cn_by_species,
                 ):
                     if verbose:
                         print("[loop] Q=0 but surface low CN cations remain — continuing structural cleanup...")
@@ -2289,6 +2392,22 @@ def charge_balance_iterative(
                     ledger=ledger,
                 )
                 if progressed:
+                    continue
+            # Native anions of the ligand's charge (Br- with a Cl- placeholder)
+            # cannot be swapped to move Q: remove the least-bound one, the one
+            # with fewest framework bonds first. Cores whose anions differ in
+            # charge from the ligand (II-VI, III-V) never get here with one.
+            if _tern.relabel_anions(charges, ligand) & set(symbols) or (
+                    _tern.multi_cation(symbols, charges, ligand) and ligand in symbols):
+                surf = np.array([len(m) > 0 for m in mem], bool)
+                j = _tern.least_bound_relabel_anion(symbols, pts, charges, ligand, pair_cuts, surf)
+                if j is not None:
+                    bQ = Q
+                    gone = symbols[j]
+                    symbols, pts = _tern.drop_atoms(symbols, pts, [j], atom_regions)
+                    if verbose:
+                        print(f"remove least-bound {gone}#{j} (same charge as {ligand}, no swap can move Q) "
+                              f"| Q:{bQ:+d}→{_total_Q(symbols, charges):+d}")
                     continue
             if verbose:
                 print("[halt] Q<0 but no valid swaps/additions remain. Consider revising facet energies or inputs.")
@@ -2358,6 +2477,35 @@ def charge_balance_iterative(
 
         if verbose:
             print(f"[strategy] Q>0 → positive_q_strategy='{positive_q_strategy}' (remove cations or add anions)")
+        if positive_q_strategy == "remove" and _tern.multi_cation(symbols, charges, ligand):
+            # Multi-cation cores (ABX3): charge balance removes outer A
+            # cations (Cs+) only. With none left in the outer shell the
+            # positive charge goes to added halide on the open octahedral
+            # sites of the framework cations (lattice sites), so no Pb and no
+            # buried Cs is taken. The general order below is the last resort.
+            progressed, symbols, pts = _priority3_balance_positive_q_remove(
+                symbols, pts, frames, planes, mem, cn_bi, charges, surf_tol,
+                uv_taken, edit_count_facet, uv_cache, ligand, pair_cuts, verbose=verbose,
+                cif_path=cif_path,
+                lattice_substitution_ledger=lattice_substitution_ledger,
+                a_site_only=True,
+            )
+            if progressed:
+                continue
+            if verbose:
+                print("[strategy] no outer A cation fits Q → add halide on open framework sites")
+            progressed, symbols, pts = _priority3_balance_positive_q_add(
+                symbols, pts, frames, planes, mem, cn_bi, charges, ligand, surf_tol,
+                uv_taken, edit_count_facet, add_count_facet, host_taken, uv_cache, pair_cuts, verbose=verbose,
+                include_sublayer=include_sublayer,
+                stack_passivation=stack_passivation,
+                atom_regions=atom_regions,
+                region_masks=region_masks if stack_passivation else None,
+                cif_path=cif_path,
+                ledger=ledger,
+            )
+            if progressed:
+                continue
         if positive_q_strategy == "remove":
             # --- transactional remove with rollback if we overshoot below zero ---
             _sym0, _pts0 = list(symbols), pts.copy()

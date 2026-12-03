@@ -146,7 +146,11 @@ def _bonds(syms, pts, charges, cuts):
     P = np.asarray(pts, float)
     tree = cKDTree(P)
     out = []
-    for i, j in tree.query_pairs(4.0):
+    # At least 4 A, more where a calibrated cut is longer (Cs-Br 4.2 A).
+    species = sorted(set(syms))
+    rmax = max([4.0] + [_pair_cut_calibrated(a, b, cuts) for a in species for b in species
+                        if charges.get(a, 0) * charges.get(b, 0) < 0])
+    for i, j in tree.query_pairs(rmax + 1e-6):
         qi, qj = charges.get(syms[i], 0), charges.get(syms[j], 0)
         if qi * qj >= 0:
             continue
@@ -170,9 +174,11 @@ def _n_components(n_atoms: int, bonds, removed: set) -> int:
 
 
 def _removal_unit(c: int, syms, pts, nbr, metal, ligand, q, core) -> Optional[List[int]]:
-    """Cation c and q ligands, its own first; None if a ligand would be left without a cation."""
+    """Cation c and q ligands, its own first; None if a ligand would be left without a cation.
+    `ligand` is one symbol or a set (a ternary core: the native anion and the placeholder)."""
+    lig = {ligand} if isinstance(ligand, str) else set(ligand)
     P = np.asarray(pts, float)
-    own = [x for x in nbr[c] if syms[x] == ligand]
+    own = [x for x in nbr[c] if syms[x] in lig]
     sole = [x for x in own if sum(1 for h in nbr[x] if h != c) == 0]
     if len(sole) > q:
         return None
@@ -180,13 +186,14 @@ def _removal_unit(c: int, syms, pts, nbr, metal, ligand, q, core) -> Optional[Li
                   key=lambda x: (len(nbr[x]), float(np.linalg.norm(P[x] - P[c]))))
     chosen = sole + rest[: q - len(sole)]
     if len(chosen) < q:
-        others = [i for i, s in enumerate(syms) if s == ligand and i not in chosen and not core[i]]
+        others = [i for i, s in enumerate(syms) if s in lig and i not in chosen and not core[i]]
         others.sort(key=lambda x: float(np.linalg.norm(P[x] - P[c])))
         chosen += others[: q - len(chosen)]
     return chosen if len(chosen) == q else None
 
 
 def _remove_units(syms, pts, cfg, roles, core, families, n_remove, metal, ligand, q, cif_path):
+    lig = {ligand} if isinstance(ligand, str) else set(ligand)
     cuts = derive_pair_cuts_from_cif(cif_path, cfg.charges, safety=1.00)
     work_syms, work_pts = list(syms), np.asarray(pts, float).copy()
     work_roles, work_core = list(roles), np.asarray(core, bool).copy()
@@ -209,7 +216,7 @@ def _remove_units(syms, pts, cfg, roles, core, families, n_remove, metal, ligand
             for c, s in enumerate(work_syms):
                 if s != metal or not work_core[c] or not _matches(fam, work_roles[c]):
                     continue
-                n_own = sum(1 for x in nbr[c] if work_syms[x] == ligand)
+                n_own = sum(1 for x in nbr[c] if work_syms[x] in lig)
                 if n_own == 0:
                     continue
                 cn_core = sum(1 for x in nbr[c] if work_syms[x] in native_anions)
@@ -265,8 +272,13 @@ def run_z_type_target(
     spec = cfg.post_treatment.z_type_target
     print("\n[post-treatment] ── Z-type target ───────────────────────────────────────")
     comp = core_composition(struct, syms, core, cfg.charges, ligand)
+    if comp.get("b_unit"):
+        return _run_ternary_target(syms, pts, cfg, spec, comp, cif_path, roles=roles, core=core, ligand=ligand)
     k_x, mx = comp.get("k_X"), comp.get("mx_unit")
     ledger = {"target_total": int(spec.target_total), "k_X": k_x, "complex": spec.complex or mx}
+    if int(spec.target_total) < 0:
+        print("  [warning] target_total < 0 is only meaningful for a ternary core; skipping.")
+        return syms, pts, {**ledger, "direction": "none", "error": "negative target on a binary core"}, None
     if k_x is None or mx is None:
         print("  [warning] the core has no single excess cation to count in MX_q units; skipping.")
         return syms, pts, {**ledger, "direction": "none", "error": "k_X undefined"}, None
@@ -303,6 +315,74 @@ def run_z_type_target(
     print(f"  → k_X = {k_x}, target {spec.target_total}: {ledger['direction']} {ledger['units']} "
           f"{ledger['complex']} unit(s); " + ", ".join(
               f"{f}: {v.get('added', v.get('removed', 0))}" for f, v in per_family.items()))
+    if ledger["shortfall"]:
+        print(f"  [warning] {ledger['shortfall']} unit(s) short of the target: no valid site left")
+    return syms, pts, ledger, entry
+
+
+# ---------------- ternary cores (ABX3) ----------------
+def _run_ternary_target(syms, pts, cfg, spec, comp, cif_path, *, roles, core, ligand):
+    """
+    ABX3 core, k = N_A - N_B in AX units (CsBr). The `complex` names the unit
+    that moves (default the A salt):
+
+        complex AX  : k down by removing AX units, k up by adding AX on lattice sites
+        complex BX2 : k up by removing BX2 units (m - 1), k down by adding BX2 (m + 1)
+
+    Additions use builder.lattice_units (next-layer lattice sites, most bonds
+    first) and are reported as units outside the core for the composition.
+    """
+    from .lattice_units import add_lattice_units
+    k = int(comp["k"])
+    a_salt, b_salt = comp["mx_unit"], comp["b_unit"]
+    unit = spec.complex or a_salt
+    ledger = {"target_total": int(spec.target_total), "k": k, "k_X": k, "complex": unit, "basis": "ternary"}
+    if unit not in (a_salt, b_salt):
+        print(f"  [warning] complex {unit!r} is neither {a_salt} nor {b_salt}; skipping.")
+        return syms, pts, {**ledger, "direction": "none", "error": "complex not a unit of the core"}, None
+    metal = comp["a_cation"] if unit == a_salt else comp["b_cation"]
+    anion = comp["anion"]
+    q = int(round(float(cfg.charges[metal]) / abs(float(cfg.charges[anion]))))
+    delta = int(spec.target_total) - k
+    # Removing an AX lowers k; removing a BX2 raises it. Additions the reverse.
+    remove = (delta < 0) == (unit == a_salt)
+    n = abs(delta)
+    ledger["delta"] = delta
+    families = list(spec.per_family) or [("all", 1.0)]
+    entry = None
+    if n == 0:
+        ledger.update(direction="none", units=0, achieved_total=k, per_family={}, order=[])
+    elif remove:
+        if any(f != "all" for f, _w in families) and roles is None:
+            print("  [warning] per-family targets need the facet geometry (site roles); using all sites.")
+            families = [("all", 1.0)]
+        roles_ = list(roles) if roles is not None else ["facet:any" if c else None for c in core]
+        syms, pts, per_family, order = _remove_units(
+            syms, pts, cfg, roles_, core, families, n, metal, {anion, ligand}, q, cif_path,
+        )
+        done = sum(v["removed"] for v in per_family.values())
+        sign = -1 if unit == a_salt else 1
+        ledger.update(direction="displace", units=done, achieved_total=k + sign * done,
+                      per_family=per_family, order=order)
+    else:
+        if any(f != "all" for f, _w in families):
+            print("  [warning] lattice additions take no per_family split; adding on all sites.")
+        cuts = derive_pair_cuts_from_cif(cif_path, cfg.charges, safety=1.00)
+        n0 = len(syms)
+        syms, pts, lu = add_lattice_units(
+            syms, pts, cfg.charges, cif_path, metal, anion, n, pair_cuts=cuts,
+            distribution="random" if spec.distribution == "random" else "uniform",
+            seed=cfg.post_treatment.z_type_ligands.seed,
+        )
+        done = int(lu["placed"])
+        sign = 1 if unit == a_salt else -1
+        ledger.update(direction="add_lattice", units=done, achieved_total=k + sign * done,
+                      per_family={"all": {"added": done}}, order=["all"] * done)
+        if done:
+            entry = {"formula": unit, "placed": done, "anion_symbols": [anion] * q,
+                     "atoms": list(range(n0, len(syms)))}
+    ledger["shortfall"] = n - ledger["units"]
+    print(f"  → k = {k}, target {spec.target_total}: {ledger['direction']} {ledger['units']} {unit} unit(s)")
     if ledger["shortfall"]:
         print(f"  [warning] {ledger['shortfall']} unit(s) short of the target: no valid site left")
     return syms, pts, ledger, entry

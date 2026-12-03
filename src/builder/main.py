@@ -883,6 +883,7 @@ def _run_passivation_and_write_outputs(
             prepass_min_cn_terrace=cfg.passivation.prepass_min_cn_terrace,
             prepass_min_cn_edge=cfg.passivation.prepass_min_cn_edge,
             prepass_min_cn_vertex=cfg.passivation.prepass_min_cn_vertex,
+            prepass_cn_mode=cfg.passivation.prepass_cn_mode,
             include_sublayer=cfg.passivation.include_sublayer,
             prepass_role_ignore_planes=role_ignore_planes,
             ledger=charge_balance_ledger,
@@ -903,6 +904,7 @@ def _run_passivation_and_write_outputs(
             prepass_min_cn_terrace=cfg.passivation.prepass_min_cn_terrace,
             prepass_min_cn_edge=cfg.passivation.prepass_min_cn_edge,
             prepass_min_cn_vertex=cfg.passivation.prepass_min_cn_vertex,
+            prepass_cn_mode=cfg.passivation.prepass_cn_mode,
         )
         syms, pts = reconstruct_polar_facets(
             syms,
@@ -939,6 +941,24 @@ def _run_passivation_and_write_outputs(
             ledger=charge_balance_ledger,
             lattice_substitution_ledger=prepass_lattice_substitution_ledger,
         )
+
+    # ── Lattice units (optional): whole neutral units (CsBr, PbBr2, CdSe) on
+    # the next layer's empty lattice sites. They are core, so this runs
+    # before the core reference is taken.
+    lattice_unit_ledger: list = []
+    lattice_units_spec = getattr(getattr(cfg, "post_treatment", None), "lattice_units", None)
+    if lattice_units_spec is not None and lattice_units_spec.enabled and passivation_mode == "ionic":
+        from .lattice_units import add_lattice_units
+        print("\n[post-treatment] ── Lattice units ──────────────────────────────────────")
+        lu_cuts = pair_cuts_override if pair_cuts_override is not None else derive_pair_cuts_from_cif(
+            cif_path, cfg.charges, safety=1.00)
+        for k, lp in enumerate(lattice_units_spec.passes):
+            syms, pts, lu_entry = add_lattice_units(
+                syms, pts, cfg.charges, cif_path, lp.cation, lp.anion, lp.count,
+                pair_cuts=lu_cuts, distribution=lp.distribution, seed=lattice_units_spec.seed + k,
+                verbose=True,
+            )
+            lattice_unit_ledger.append(lu_entry)
 
     # The inorganic core as passivated: later post-treatments add complexes
     # (Z-type MXn, molecular ligands) whose metal must not count as core.
@@ -987,6 +1007,7 @@ def _run_passivation_and_write_outputs(
                 prepass_min_cn_terrace=cfg.passivation.prepass_min_cn_terrace,
                 prepass_min_cn_edge=cfg.passivation.prepass_min_cn_edge,
                 prepass_min_cn_vertex=cfg.passivation.prepass_min_cn_vertex,
+                prepass_cn_mode=cfg.passivation.prepass_cn_mode,
                 include_sublayer=cfg.passivation.include_sublayer,
                 prepass_role_ignore_planes=role_ignore_planes,
             )
@@ -1239,6 +1260,8 @@ def _run_passivation_and_write_outputs(
         extra["z_type_ligand_ledger"] = z_type_ligand_ledger
     if z_type_target_ledger is not None:
         extra["z_type_target_ledger"] = z_type_target_ledger
+    if lattice_unit_ledger:
+        extra["lattice_unit_ledger"] = lattice_unit_ledger
     if alloying_ledger:
         extra["alloying_ledger"] = alloying_ledger
     if surface_reconstruction_ledger:

@@ -24,6 +24,9 @@ class NeutralLigandPass:
     ratio: float = 1.0
     target_count: int = 0
     target_symbol: Optional[str] = None
+    # ligands one host atom may take (open octahedral sites of a Pb2+, as in
+    # PbBr2(TOPO)_n); 1 keeps the one-per-host rule
+    max_per_host: int = 1
 
 
 @dataclass(frozen=True)
@@ -231,6 +234,28 @@ class ZTypeTargetSpec:
 
 
 @dataclass(frozen=True)
+class LatticeUnitPass:
+    """`count` neutral units of `cation` + its `anion`s on empty lattice sites."""
+    cation: str
+    anion: str
+    count: int = 1
+    distribution: str = "uniform"     # uniform | random
+
+
+@dataclass(frozen=True)
+class LatticeUnitSpec:
+    """
+    Grow the passivated dot by whole neutral units (CsBr, PbBr2, CdSe) on
+    the next layer's empty lattice sites, most new bonds first (see
+    builder.lattice_units). Runs right after charge balance; the added atoms
+    are core.
+    """
+    enabled: bool = False
+    passes: Tuple[LatticeUnitPass, ...] = ()
+    seed: int = 1337
+
+
+@dataclass(frozen=True)
 class PostTreatmentSpec:
     surface_reconstruction: SurfaceReconstructionSpec = field(default_factory=SurfaceReconstructionSpec)
     alloying: AlloyingPostTreatSpec = field(default_factory=AlloyingPostTreatSpec)
@@ -240,6 +265,7 @@ class PostTreatmentSpec:
     neutral_exchange: NeutralExchangePostTreatSpec = field(default_factory=NeutralExchangePostTreatSpec)
     z_type_ligands: ZTypeLigandPostTreatSpec = field(default_factory=ZTypeLigandPostTreatSpec)
     z_type_target: ZTypeTargetSpec = field(default_factory=ZTypeTargetSpec)
+    lattice_units: LatticeUnitSpec = field(default_factory=LatticeUnitSpec)
 
 # Basic
 @dataclass(frozen=True)
@@ -263,6 +289,9 @@ class PassivationSpec:
     prepass_min_cn_terrace: int = 3
     prepass_min_cn_edge: int = 3
     prepass_min_cn_vertex: int = 3
+    # absolute: the thresholds are CN counts; fraction: fractions (0-1) of each
+    # cation's bulk CN from the CIF (Pb 6, Cs 12 in CsPbBr3), rounded up
+    prepass_cn_mode: str = "absolute"
     include_sublayer: bool = False
     # auto|ionic|covalent|bare: auto classifies the CIF (bonding.classify_bonding)
     mode: str = "auto"

@@ -171,7 +171,48 @@ differ.
   may keep a lower coordination than its bulk value would suggest.
 - In **perovskites** such as CsPbBr₃ both cations can host ligands. The
   {100}-terminated cubes used in the library are neutral after cation
-  removal alone and need no added ligand {cite:p}`bodnarchuk2019`.
+  removal alone and need no added ligand {cite:p}`bodnarchuk2019`. Cores
+  with two cation charges follow the extra rules below.
+
+(theory-two-cations)=
+### Cores with two cation charges (ABX₃)
+
+When the dot holds cations of two different charges (Cs⁺ and Pb²⁺ in
+CsPbBr₃), the lower-charge one sits on the A site and the higher-charge one
+holds the anion framework. Five rules apply to such cores only; a binary
+core (II–VI, III–V, IV–VI) never meets them, and its builds are unchanged.
+
+1. **Remove mode takes outer A cations, then adds halide.** At $Q > 0$
+   only A cations in the outer shell (within $0.35\,$`surf_tol` of a facet
+   plane) are removed; deeper ones would leave a vacancy under the surface.
+   With none left (a PbBr₂-terminated face, its Cs one layer down), the
+   charge goes to placeholder halides on the open octahedral sites of the
+   framework cations, most under-coordinated first: lattice sites, so no
+   Pb²⁺ and no buried Cs⁺ is taken. Only when neither move exists does the
+   general order apply.
+2. **A negative cut is filled with A cations first.** When the cut comes
+   out of the prepass with $Q < 0$, every empty A site of the bulk lattice
+   that would bond to at least the terrace threshold of the dot's anions
+   gets an A cation; remove mode then takes the excess out again. The dot
+   reaches $Q = 0$ by removing A cations, never by adding halide.
+3. **No relabelling.** A native anion with the placeholder's charge (Br⁻
+   with a Cl⁻ placeholder) is not swapped to the placeholder: the swap
+   would change the element and not the charge. When $Q < 0$ remains, the
+   least-bound such anion (fewest framework bonds, then fewest bonds, then
+   outermost) is removed.
+4. **A removed framework cation takes its orphans.** After a Pb²⁺ leaves,
+   in the prepass or the main loop, its Br⁻ that no longer bond to any
+   Pb²⁺ leave too.
+5. **Composition.** The manifest writes the dot as
+   $\mathrm{A}_{m+k}\mathrm{B}_m\mathrm{X}_{3m+k} = m\,\mathrm{ABX_3} + k\,\mathrm{AX}$,
+   with $m = N_\mathrm{B}$ and signed $k = N_\mathrm{A} - N_\mathrm{B}$:
+   $k < 0$ is a deficit of AX, the same as an excess of BX₂
+   (`composition.mx_unit` is the A salt, `b_unit` the B salt).
+
+The prepass thresholds can follow each cation's bulk coordination
+(`prepass_cn_mode: fraction`): the three thresholds are then fractions of
+the bulk CN from the CIF, rounded up (0.5 gives 3 for Pb²⁺ with six Br⁻ and
+6 for Cs⁺ with twelve).
 
 (theory-covalent-metallic)=
 ## Covalent and metallic crystals
@@ -216,6 +257,7 @@ overrides the choice.
 | `--positive-q-mode` | `remove` | strategy for $Q > 0$: `remove` or `add` |
 | `passivation.prepass_mode` | `standard` | `standard` (threshold 3) or `role-aware` |
 | `passivation.prepass_min_cn_terrace/_edge/_vertex` | 3 / 3 / 3 (vertex 1 when role-aware) | role thresholds |
+| `passivation.prepass_cn_mode` | `absolute` | `fraction`: the thresholds are fractions (0–1) of each cation's bulk CN |
 | `passivation.surf_tol` | 1.0 Å | thickness of the surface shell |
 | `passivation.include_sublayer` | `false` | also passivate sublayer cations |
 | `passivation.ligand` | — | placeholder symbol, charge −1 unless given |

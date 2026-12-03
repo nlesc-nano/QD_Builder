@@ -269,3 +269,44 @@ post_treatment:
     passes:
       - {target: cation, smiles: CN, distribution: uniform, ratio: 1.0}
 ```
+
+(z-type-target-ternary)=
+### Ternary cores (ABX₃)
+
+For a core with two cation charges the composition is
+$m\,\mathrm{ABX_3} + k\,\mathrm{AX}$ with signed $k = N_\mathrm{A} - N_\mathrm{B}$
+(see {ref}`theory-two-cations`), and `target_total` is that $k$, negative on
+BX₂-rich dots. `complex` names the unit that moves, the A salt by default:
+
+| `complex` | $k$ down | $k$ up |
+|---|---|---|
+| AX (CsBr, default) | remove AX units | add AX units on lattice sites |
+| BX₂ (PbBr₂) | add BX₂ units on lattice sites ($m + 1$) | remove BX₂ units ($m - 1$) |
+
+Removals use the displacement above, with the native anion and the
+placeholder both counting as the unit's anions. Additions use
+{ref}`lattice-units` and take no `per_family` split.
+
+(lattice-units)=
+## Lattice units
+
+```yaml
+post_treatment:
+  lattice_units:
+    passes:
+      - {cation: Pb, anion: Br, count: 3}     # 3 PbBr2
+      - {cation: Cs, anion: Br, count: 4}     # then 4 CsBr
+```
+
+Each pass adds `count` neutral units, one cation and the $q$ native anions
+that balance it, on empty sites of the bulk lattice next to the dot: the
+next layer of the crystal, not a Z-type complex. Each step takes the unit
+with the most new cation–anion bonds to the dot (calibrated cut-offs, at
+least two); ties go to the site farthest from the units already added
+(`uniform`) or are drawn at random. The order is fixed, so the build with
+$n + 1$ units contains the one with $n$. The lattice comes from the CIF,
+placed by matching the dot's own atoms, so the block needs an as-built dot
+(not relaxed coordinates). The added atoms are core and count in the
+composition; the manifest gets `lattice_unit_ledger` with every unit's
+sites and new bonds. On CsPbBr₃ this grows a PbBr₂-terminated face by CsBr
+and a CsBr-terminated face by PbBr₂, the layer-by-layer ladder.

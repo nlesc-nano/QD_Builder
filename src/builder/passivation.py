@@ -499,6 +499,7 @@ def prepass_surface_cleanup(
     prepass_min_cn_vertex: int = 2,
     role_ignore_planes: Optional[Collection[int]] = None,
     lattice_substitution_ledger: Optional[List[dict]] = None,
+    min_cn_by_species: Optional[Dict[str, Tuple[int, int, int]]] = None,
 ) -> Tuple[List[str], NDArray[np.float64], Dict[int, List[Tuple[float, float]]], Dict[int, int]]:
     """
     Always run before charge balancing:
@@ -591,6 +592,8 @@ def prepass_surface_cleanup(
                         min_cn = prepass_min_cn_vertex
                 else:
                     min_cn = 3
+                if min_cn_by_species and s in min_cn_by_species:
+                    min_cn = min_cn_by_species[s][role]
 
                 if cation_cn >= min_cn: continue
 
@@ -677,7 +680,21 @@ def prepass_surface_cleanup(
                 region_removals[reg_removed] = region_removals.get(reg_removed, 0) + 1
             changed = True
 
+        # Multi-cation cores (ABX3): anions of the ligand's charge that lost
+        # every framework cation (Br- held only by Cs+ after its Pb2+ went)
+        # leave with it. Binary cores have no such anions here.
+        from . import ternary as _tern
+        orph = _tern.orphan_relabel_anions(symbols, pts, charges, anion_ligand, pair_cuts)
+        if orph:
+            if verbose:
+                print(f"prepass: remove {len(orph)} anion(s) left without a framework cation")
+            symbols, pts = _tern.drop_atoms(symbols, pts, orph, atom_regions)
+            mem = _facet_members()
+
         # A. remove highly undercoordinated surface anions CN<=1, swap CN==2 to anion_ligand
+        # (a native anion with the ligand's charge is already an X-type
+        # terminator: the swap would only change the element, so it stays)
+        relabel = _tern.relabel_anions(charges, anion_ligand)
         cn  = coord_numbers_bipartite(symbols, pts, charges, pair_cuts=pair_cuts)
         to_remove = []
         changed_swap = False
@@ -692,7 +709,7 @@ def prepass_surface_cleanup(
             anion_cn = int(round(cn[i]))
             if anion_cn <= 1:
                 to_remove.append(i)
-            elif anion_cn == 2:
+            elif anion_cn == 2 and s not in relabel:
                 if verbose:
                     print(f"prepass: swap anion {s}#{i} (CN={anion_cn}) → {anion_ligand}")
                 if lattice_substitution_ledger is not None:
