@@ -292,6 +292,8 @@ class PassivationSpec:
     # absolute: the thresholds are CN counts; fraction: fractions (0-1) of each
     # cation's bulk CN from the CIF (Pb 6, Cs 12 in CsPbBr3), rounded up
     prepass_cn_mode: str = "absolute"
+    # element -> (terrace, edge, vertex) CN counts, over the three above
+    prepass_min_cn_by_species: Optional[Dict[str, Tuple[int, int, int]]] = None
     include_sublayer: bool = False
     # auto|ionic|covalent|bare: auto classifies the CIF (bonding.classify_bonding)
     mode: str = "auto"

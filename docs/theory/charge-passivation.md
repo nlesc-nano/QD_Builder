@@ -185,7 +185,10 @@ core (II–VI, III–V, IV–VI) never meets them, and its builds are unchanged.
 1. **Remove mode takes outer A cations, then adds halide.** At $Q > 0$
    only A cations in the outer shell (within $0.35\,$`surf_tol` of a facet
    plane) are removed; deeper ones would leave a vacancy under the surface.
-   With none left (a PbBr₂-terminated face, its Cs one layer down), the
+   They go by site role, vertices first, then edges, then facet centres;
+   within a role the one farthest from the A cations already removed (sum
+   of $1/d$ in 3D) goes next, so the removals spread over the dot instead
+   of emptying one edge. With none left (a PbBr₂-terminated face, its Cs one layer down), the
    charge goes to placeholder halides on the open octahedral sites of the
    framework cations, most under-coordinated first: lattice sites, so no
    Pb²⁺ and no buried Cs⁺ is taken. Only when neither move exists does the
@@ -213,6 +216,15 @@ The prepass thresholds can follow each cation's bulk coordination
 (`prepass_cn_mode: fraction`): the three thresholds are then fractions of
 the bulk CN from the CIF, rounded up (0.5 gives 3 for Pb²⁺ with six Br⁻ and
 6 for Cs⁺ with twelve).
+
+Thresholds can also be set per element, `prepass_min_cn_by_species`
+(terrace, edge, vertex), over the three general ones. The perovskite presets
+use `{Pb: [3, 3, 3]}`: the absolute 3 / 2 / 1 suit a tetrahedral cation,
+but would keep a Pb²⁺ with one or two halides at a corner. Three is half an
+octahedron, the corner of a PbBr₂-terminated cube and a Pb-terminated
+{111} terrace, so those stay. Higher values (a {100} PbBr₂ face has 5)
+strip the {110} and {111} faces, since the prepass runs before the open
+octahedral sites are filled.
 
 (theory-covalent-metallic)=
 ## Covalent and metallic crystals
@@ -258,6 +270,7 @@ overrides the choice.
 | `passivation.prepass_mode` | `standard` | `standard` (threshold 3) or `role-aware` |
 | `passivation.prepass_min_cn_terrace/_edge/_vertex` | 3 / 3 / 3 (vertex 1 when role-aware) | role thresholds |
 | `passivation.prepass_cn_mode` | `absolute` | `fraction`: the thresholds are fractions (0–1) of each cation's bulk CN |
+| `passivation.prepass_min_cn_by_species` | none | per element `[terrace, edge, vertex]` CN counts over the three above, e.g. `{Pb: [3, 3, 3]}` |
 | `passivation.surf_tol` | 1.0 Å | thickness of the surface shell |
 | `passivation.include_sublayer` | `false` | also passivate sublayer cations |
 | `passivation.ligand` | — | placeholder symbol, charge −1 unless given |

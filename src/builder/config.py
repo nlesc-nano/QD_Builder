@@ -1096,6 +1096,16 @@ def parse_yaml_config(path: str) -> Config:
     if prepass_cn_mode == "fraction" and any(
             not 0.0 <= v <= 1.0 for v in (prepass_min_cn_terrace, prepass_min_cn_edge, prepass_min_cn_vertex)):
         raise ValueError("passivation.prepass_cn_mode: fraction needs prepass_min_cn_* between 0 and 1")
+    # per-species thresholds [terrace, edge, vertex] (absolute CN), over the
+    # three above: octahedral Pb needs 5/4/3 where tetrahedral Cd needs 3/2/1
+    by_sp_raw = pass_cfg.get("prepass_min_cn_by_species") or {}
+    if not isinstance(by_sp_raw, dict):
+        raise ValueError("passivation.prepass_min_cn_by_species must map an element to [terrace, edge, vertex]")
+    prepass_min_cn_by_species = {}
+    for el, v in by_sp_raw.items():
+        if not isinstance(v, (list, tuple)) or len(v) != 3 or any(int(x) != x or x < 0 for x in v):
+            raise ValueError(f"passivation.prepass_min_cn_by_species.{el} must be three CN counts [terrace, edge, vertex]")
+        prepass_min_cn_by_species[str(el)] = tuple(int(x) for x in v)
     include_sublayer = bool(pass_cfg.get("include_sublayer", False))
     passivation_mode = str(pass_cfg.get("mode", "auto")).strip().lower()
     if passivation_mode not in ("auto", "ionic", "covalent", "bare"):
@@ -1112,6 +1122,7 @@ def parse_yaml_config(path: str) -> Config:
         prepass_min_cn_edge=prepass_min_cn_edge,
         prepass_min_cn_vertex=prepass_min_cn_vertex,
         prepass_cn_mode=prepass_cn_mode,
+        prepass_min_cn_by_species=prepass_min_cn_by_species or None,
         include_sublayer=include_sublayer,
         mode=passivation_mode,
         cap=covalent_cap,

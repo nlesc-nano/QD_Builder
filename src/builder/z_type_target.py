@@ -192,8 +192,23 @@ def _removal_unit(c: int, syms, pts, nbr, metal, ligand, q, core) -> Optional[Li
     return chosen if len(chosen) == q else None
 
 
-def _remove_units(syms, pts, cfg, roles, core, families, n_remove, metal, ligand, q, cif_path):
+def _role_rank(role: Optional[str]) -> int:
+    """Removal order of a site role: vertex, edge, facet, anything else."""
+    if not role:
+        return 3
+    return {"vertex": 0, "edge": 1, "facet": 2}.get(role.split(":", 1)[0], 3)
+
+
+def _remove_units(syms, pts, cfg, roles, core, families, n_remove, metal, ligand, q, cif_path, order_by="cn"):
+    """
+    order_by "cn": lowest CN to the core anions first (binary cores).
+    order_by "role": vertex, then edge, then facet sites, and within a role
+    the one farthest from the units already removed (sum of 1/d in 3D), then
+    CN. Lowest CN alone lets each removal pull its neighbours next (a removed
+    anion lowers their CN), which empties whole edges.
+    """
     lig = {ligand} if isinstance(ligand, str) else set(ligand)
+    removed_at: List[np.ndarray] = []
     cuts = derive_pair_cuts_from_cif(cif_path, cfg.charges, safety=1.00)
     work_syms, work_pts = list(syms), np.asarray(pts, float).copy()
     work_roles, work_core = list(roles), np.asarray(core, bool).copy()
@@ -220,8 +235,11 @@ def _remove_units(syms, pts, cfg, roles, core, families, n_remove, metal, ligand
                 if n_own == 0:
                     continue
                 cn_core = sum(1 for x in nbr[c] if work_syms[x] in native_anions)
-                out.append(((cn_core, -n_own, -float(np.linalg.norm(work_pts[c] - centre)),
-                             tuple(np.round(work_pts[c], 3))), c))
+                tail = (cn_core, -n_own, -float(np.linalg.norm(work_pts[c] - centre)), tuple(np.round(work_pts[c], 3)))
+                if order_by == "role":
+                    rep = sum(1.0 / max(float(np.linalg.norm(work_pts[c] - r)), 1e-6) for r in removed_at)
+                    tail = (_role_rank(work_roles[c]), round(rep, 4)) + tail
+                out.append((tail, c))
             return [c for _key, c in sorted(out)]
 
         if not initial:
@@ -237,6 +255,7 @@ def _remove_units(syms, pts, cfg, roles, core, families, n_remove, metal, ligand
             removed = {c, *unit}
             if _n_components(len(work_syms), bonds, removed) > n_comp:
                 continue
+            removed_at.append(work_pts[c].copy())
             keep = [i for i in range(len(work_syms)) if i not in removed]
             work_syms = [work_syms[i] for i in keep]
             work_pts = work_pts[keep]
@@ -358,7 +377,7 @@ def _run_ternary_target(syms, pts, cfg, spec, comp, cif_path, *, roles, core, li
             families = [("all", 1.0)]
         roles_ = list(roles) if roles is not None else ["facet:any" if c else None for c in core]
         syms, pts, per_family, order = _remove_units(
-            syms, pts, cfg, roles_, core, families, n, metal, {anion, ligand}, q, cif_path,
+            syms, pts, cfg, roles_, core, families, n, metal, {anion, ligand}, q, cif_path, order_by="role",
         )
         done = sum(v["removed"] for v in per_family.values())
         sign = -1 if unit == a_salt else 1

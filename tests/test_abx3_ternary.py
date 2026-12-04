@@ -122,3 +122,75 @@ def test_fraction_thresholds(tmp_path):
     y.write_text(y.read_text().replace("0.5", "3"))
     with pytest.raises(ValueError):
         parse_yaml_config(str(y))
+
+
+def _a_sites(res):
+    """Cs positions in units of a/2 from the Pb centre, and the outer-shell radius."""
+    import numpy as np
+    s = np.array(res["symbols"]); P = np.asarray(res["pts"], float)
+    c = P[s == "Pb"].mean(0)
+    cs = np.round((P[s == "Cs"] - c) / (A / 2)).astype(int)
+    return {tuple(v) for v in cs}, int(np.abs(cs).max())
+
+
+def _empty_edges(sites, r):
+    import itertools
+    n = 0
+    for ax in range(3):
+        o = [i for i in range(3) if i != ax]
+        for sg in itertools.product((-r, r), repeat=2):
+            line = []
+            for v in range(-r + 2, r, 2):
+                p = [0, 0, 0]
+                p[o[0]], p[o[1]], p[ax] = sg[0], sg[1], v
+                line.append(tuple(p) in sites)
+            n += not any(line)
+    return n
+
+
+def test_charge_balance_spreads_cs_removal(tmp_path):
+    # Pb-centred level-3 cube: Q = +10 takes the 8 vertex Cs, then 2 edge Cs.
+    # The two edge Cs come from different edges (index ties emptied one edge).
+    c, comp, res = _run(_cube("Pb", 3), tmp_path, "pb3s")
+    sites, r = _a_sites(res)
+    n_vertex = sum(1 for p in sites if all(abs(x) == r for x in p))
+    assert (comp["m"], comp["k"], n_vertex) == (27, 27, 0)
+    assert _empty_edges(sites, r) == 0
+
+
+def test_z_type_target_removes_by_role_and_spreads(tmp_path):
+    # (27, 27) -> (27, 13): 14 more edge CsBr. Every face Cs stays and only 4
+    # edges lose both Cs, the fewest possible (22 edge Cs, 8 kept on 12 edges).
+    c, comp, res = _run(_cube("Pb", 3, post_treatment={"z_type_target": {"target_total": 13}}), tmp_path, "t13")
+    sites, r = _a_sites(res)
+    n_face = sum(1 for p in sites if sum(abs(x) == r for x in p) == 1)
+    assert (comp["m"], comp["k"], c["Q"]) == (27, 13, 0)
+    assert n_face == 24 and _empty_edges(sites, r) == 4
+
+
+def test_pb_min_cn_by_species(tmp_path):
+    # A {111}-carved Pb-centred cut leaves Pb with 2 Br at the default
+    # thresholds; Pb 3/3/3 drops them in the prepass.
+    import numpy as np
+    fd = {"100": 17.897, "110": 17.897, "111": 7.1689}
+    base = copy.deepcopy(PRESET)
+    base.update(facet_distances=fd, construction_origin={"center_on_species": "Pb"})
+    thr = copy.deepcopy(base)
+    thr["passivation"]["prepass_min_cn_by_species"] = {"Pb": [3, 3, 3]}
+    for rec, name, low in ((base, "d", True), (thr, "t", False)):
+        c, _comp, res = _run(rec, tmp_path, name)
+        s = np.array(res["symbols"]); P = np.asarray(res["pts"], float)
+        hal = (s == "Br") | (s == "Cl")
+        cn = (np.linalg.norm(P[s == "Pb"][:, None] - P[hal][None], axis=2) < 3.6).sum(1)
+        assert c["Q"] == 0 and bool((cn < 3).any()) == low
+
+
+def test_parse_min_cn_by_species(tmp_path):
+    y = tmp_path / "s.yaml"
+    y.write_text("charges: {Cs: 1, Pb: 2, Br: -1, Cl: -1}\n"
+                 "passivation: {ligand: Cl, prepass_mode: role-aware, prepass_min_cn_by_species: {Pb: [3, 3, 3]}}\n"
+                 "facets: [{hkl: '100', gamma: 1.0}]\n")
+    assert parse_yaml_config(str(y)).passivation.prepass_min_cn_by_species == {"Pb": (3, 3, 3)}
+    y.write_text(y.read_text().replace("[3, 3, 3]", "[3, 3]"))
+    with pytest.raises(ValueError):
+        parse_yaml_config(str(y))
