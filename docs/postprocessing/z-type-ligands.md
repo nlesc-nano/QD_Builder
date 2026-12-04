@@ -284,7 +284,11 @@ BX₂-rich dots. `complex` names the unit that moves, the A salt by default:
 | BX₂ (PbBr₂) | add BX₂ units on lattice sites ($m + 1$) | remove BX₂ units ($m - 1$) |
 
 Removals use the displacement above, with the native anion and the
-placeholder both counting as the unit's anions. Additions use
+placeholder both counting as the unit's anions, but in role order:
+vertices, then edges, then facet centres, and within a role the site
+farthest from the units already removed (sum of $1/d$ in 3D), then CN.
+Lowest CN alone would let each removal pull its neighbours next, because a
+removed anion lowers their CN, and empty whole edges. Additions use
 {ref}`lattice-units` and take no `per_family` split.
 
 (lattice-units)=

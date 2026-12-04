@@ -68,6 +68,7 @@ forms `{"100": 1.0, "111": 1.2}` and `[["100", 1.0]]` are also accepted.
 | `prepass_min_cn_edge` | 3 | |
 | `prepass_min_cn_vertex` | 3 (1 if role-aware) | |
 | `prepass_cn_mode` | `absolute` | `fraction`: the three thresholds are fractions (0–1) of each cation's bulk CN, see {ref}`theory-two-cations` |
+| `prepass_min_cn_by_species` | none | per element `[terrace, edge, vertex]` CN counts over the three above; the perovskite presets set `{Pb: [3, 3, 3]}` |
 | `include_sublayer` | `false` | also passivate sublayer cations |
 | `neutral_ligands` | disabled | legacy location of the L-type block |
 

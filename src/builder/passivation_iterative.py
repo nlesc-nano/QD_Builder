@@ -974,11 +974,15 @@ def _priority3_balance_positive_q_remove(
     cif_path: Optional[str] = None,
     lattice_substitution_ledger: Optional[List[dict]] = None,
     a_site_only: bool = False,
+    removed_xyz: Optional[List[NDArray[np.float64]]] = None,
 ) -> Tuple[bool, List[str], NDArray[np.float64]]:
     """
     `a_site_only` (multi-cation cores, ABX3): only outer cations of the lowest
-    charge (Cs+) whose charge fits Q; nothing else. Without it, the general
-    order over all outer cations.
+    charge (Cs+) whose charge fits Q; nothing else. They go by site role
+    (vertex, then edge, then facet), and within a role the one farthest from
+    the A cations already removed (sum of 1/d in 3D over `removed_xyz`, which
+    this call extends), then CN. Without it, the general order over all outer
+    cations.
     """
     outer_thr = 0.35 * surf_tol
     true_bulk_cn = derive_true_bulk_cn_from_cif(cif_path, charges, pair_cuts=pair_cuts) if cif_path else None
@@ -1016,6 +1020,19 @@ def _priority3_balance_positive_q_remove(
     if not cands_by_cn:
         return False, symbols, pts
 
+    if a_site_only:
+        # Role first, then 3D spacing to the earlier removals: on a cube the
+        # 24 edge Cs all tie on the facet-uv spacing below, and the index
+        # tie-break then empties one edge.
+        def repulsion(i: int) -> float:
+            if not removed_xyz:
+                return 0.0
+            return float(sum(1.0 / max(float(np.linalg.norm(pts[i] - r)), 1e-6) for r in removed_xyz))
+        flat = [(t, ci) for ci, lst in cands_by_cn.items() for t in lst]
+        flat.sort(key=lambda tc: (-tc[0][0], round(repulsion(tc[0][4]), 4), tc[1], _tie(tc[0][2]), tc[0][4]))
+        t0, ci0 = flat[0]
+        cands_by_cn = {ci0: [t0]}
+
     def neg_dmin_of(t):
         """-(distance in facet uv to the nearest earlier edit), the spacing term."""
         _rr, _nd, _dp, fid, i, _df = t
@@ -1041,6 +1058,8 @@ def _priority3_balance_positive_q_remove(
             print(f"remove {symbols[i]}#{i} (CN={cn_tier}, role={role_name}, facet={fid}, shell=outer, depth={depth:.2f} Å, deficit={deficit})")
         _record_uv_allfacets(i, pts, frames, surf_tol, uv_taken, edit_count_facet)
         removed_at = pts[i].copy()
+        if removed_xyz is not None:
+            removed_xyz.append(removed_at)
         removed_elem = symbols.pop(i)
         pts = np.delete(pts, i, axis=0)
         if atom_regions is not None:
@@ -2150,6 +2169,7 @@ def charge_balance_iterative(
     ledger: Optional[List[dict]] = None,
     lattice_substitution_ledger: Optional[List[dict]] = None,
     prepass_cn_mode: str = "absolute",
+    prepass_min_cn_by_species: Optional[Dict[str, Tuple[int, int, int]]] = None,
 ) -> Tuple[List[str], NDArray[np.float64]]:
     # Calibrate pair cuts from CIF once (robust bipartite ruler everywhere)
     pair_cuts = (
@@ -2173,6 +2193,13 @@ def charge_balance_iterative(
         if verbose:
             print("prepass CN thresholds (terrace/edge/vertex) from bulk fractions: "
                   + ", ".join(f"{el} {t}/{e}/{v}" for el, (t, e, v) in sorted(min_cn_by_species.items())))
+    if prepass_min_cn_by_species:
+        min_cn_by_species = {**(min_cn_by_species or {}),
+                             **{el: tuple(int(x) for x in v) for el, v in prepass_min_cn_by_species.items()}}
+        if verbose:
+            print("prepass CN thresholds (terrace/edge/vertex) by species: "
+                  + ", ".join(f"{el} {t}/{e}/{v}" for el, (t, e, v) in sorted(min_cn_by_species.items())))
+    a_removed_xyz: List[NDArray[np.float64]] = []
     if verbose:
         # print a few key pairs if possible
         elems = sorted(set(symbols))
@@ -2488,7 +2515,7 @@ def charge_balance_iterative(
                 uv_taken, edit_count_facet, uv_cache, ligand, pair_cuts, verbose=verbose,
                 cif_path=cif_path,
                 lattice_substitution_ledger=lattice_substitution_ledger,
-                a_site_only=True,
+                a_site_only=True, removed_xyz=a_removed_xyz,
             )
             if progressed:
                 continue
