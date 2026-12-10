@@ -885,6 +885,7 @@ def _run_passivation_and_write_outputs(
             prepass_min_cn_vertex=cfg.passivation.prepass_min_cn_vertex,
             prepass_cn_mode=cfg.passivation.prepass_cn_mode,
             prepass_min_cn_by_species=cfg.passivation.prepass_min_cn_by_species,
+            prepass_min_corners_by_species=cfg.passivation.prepass_min_corners_by_species,
             include_sublayer=cfg.passivation.include_sublayer,
             prepass_role_ignore_planes=role_ignore_planes,
             ledger=charge_balance_ledger,
@@ -907,6 +908,7 @@ def _run_passivation_and_write_outputs(
             prepass_min_cn_vertex=cfg.passivation.prepass_min_cn_vertex,
             prepass_cn_mode=cfg.passivation.prepass_cn_mode,
             prepass_min_cn_by_species=cfg.passivation.prepass_min_cn_by_species,
+            prepass_min_corners_by_species=cfg.passivation.prepass_min_corners_by_species,
         )
         syms, pts = reconstruct_polar_facets(
             syms,
@@ -1011,6 +1013,7 @@ def _run_passivation_and_write_outputs(
                 prepass_min_cn_vertex=cfg.passivation.prepass_min_cn_vertex,
                 prepass_cn_mode=cfg.passivation.prepass_cn_mode,
             prepass_min_cn_by_species=cfg.passivation.prepass_min_cn_by_species,
+            prepass_min_corners_by_species=cfg.passivation.prepass_min_corners_by_species,
                 include_sublayer=cfg.passivation.include_sublayer,
                 prepass_role_ignore_planes=role_ignore_planes,
             )

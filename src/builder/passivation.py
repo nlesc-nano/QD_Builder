@@ -1,7 +1,7 @@
 # nanocrystal_builder/passivation.py
 from __future__ import annotations
 import math
-from collections import OrderedDict
+from collections import OrderedDict, defaultdict
 from typing import Collection, Dict, List, Tuple, Optional, Sequence, Set
 import numpy as np
 import numpy.linalg as LA
@@ -479,6 +479,29 @@ def role_planes(fids: Sequence[int], ignore: Optional[Collection[int]], planes: 
     return real
 
 
+def _shared_corners(
+    symbols: Sequence[str],
+    pts: NDArray[np.float64],
+    charges: Dict[str, int],
+    pair_cuts,
+    species: Dict[str, Tuple[int, int, int]],
+) -> Dict[int, int]:
+    """For each cation of a species in `species`: the number of its bonded
+    anions that also bond to another cation of those species (corners shared
+    between octahedra: PbX6 linked through X to other Pb)."""
+    from .ternary import _bond_lists
+    fw = [i for i, s in enumerate(symbols) if s in species]
+    an = [i for i, s in enumerate(symbols) if int(charges.get(s, 0) or 0) < 0]
+    if not fw or not an:
+        return {}
+    bonds = _bond_lists(symbols, pts, charges, pair_cuts, fw, an)
+    n_fw: Dict[int, int] = defaultdict(int)
+    for b in bonds:
+        for j in b:
+            n_fw[j] += 1
+    return {i: sum(1 for j in b if n_fw[j] >= 2) for i, b in zip(fw, bonds)}
+
+
 def prepass_surface_cleanup(
     symbols: List[str],
     pts: NDArray[np.float64],
@@ -500,6 +523,8 @@ def prepass_surface_cleanup(
     role_ignore_planes: Optional[Collection[int]] = None,
     lattice_substitution_ledger: Optional[List[dict]] = None,
     min_cn_by_species: Optional[Dict[str, Tuple[int, int, int]]] = None,
+    min_corners_by_species: Optional[Dict[str, Tuple[int, int, int]]] = None,
+    corner_bulk_cn: Optional[Dict[str, int]] = None,
 ) -> Tuple[List[str], NDArray[np.float64], Dict[int, List[Tuple[float, float]]], Dict[int, int]]:
     """
     Always run before charge balancing:
@@ -510,6 +535,12 @@ def prepass_surface_cleanup(
     only (see role_planes). Without it a tetrahedron's edge Cd, also on a
     zero-area {100} plane, would count as a heterogeneous {111}|{100}
     intersection and be held to the terrace CN.
+    `min_corners_by_species` (multi-cation cores): element -> (terrace, edge,
+    vertex) minimum number of shared corners, i.e. bonded anions that also
+    bond to another cation of a species in the map (Pb sharing octahedron
+    corners with Pb). A cation below it is removed with the low-CN ones; at a
+    vertex, a cation with its bulk CN (`corner_bulk_cn`) is held to the
+    terrace value, so the corners of a cube keep their full octahedra.
     Returns (symbols, pts, uv_taken, edit_count_facet) to seed spacing state.
 
     `lattice_substitution_ledger`, if given, is filled with one position-
@@ -537,7 +568,8 @@ def prepass_surface_cleanup(
         return all(s == sigs[0] for s in sigs)
 
     def _facet_members() -> List[List[int]]:
-        return _facet_memberships(pts, planes, surf_tol)
+        # a copy: the loop below pops from it, and the memoised list is shared
+        return list(_facet_memberships(pts, planes, surf_tol))
 
     def _is_surface(i: int, mem: List[List[int]]) -> bool:
         return len(mem[i]) > 0
@@ -557,10 +589,23 @@ def prepass_surface_cleanup(
         # B. remove all cation CN<min_cn (spacing-aware) until converged
         while True:
             cn  = coord_numbers_bipartite(symbols, pts, charges, pair_cuts=pair_cuts)
+            corners = _shared_corners(symbols, pts, charges, pair_cuts, min_corners_by_species) if min_corners_by_species else {}
             cands = []
             for i, s in enumerate(symbols):
                 if charges.get(s, 0) <= 0: continue
-                if not _is_surface(i, mem): continue
+                if not _is_surface(i, mem):
+                    # A framework cation short of shared corners is exposed
+                    # even below the cut planes (the tip of a {111} dot once
+                    # its edge Pb went): removed at the terrace value, on the
+                    # nearest plane.
+                    if i in corners and corners[i] < min_corners_by_species[s][0]:
+                        depths = [frames[fid][1] - float(np.dot(pts[i], frames[fid][0])) for fid in range(len(frames))]
+                        fid = int(np.argmin(depths))
+                        uv = _plane_uv(frames, fid, pts[i])
+                        taken = uv_taken.get(fid, [])
+                        dmin = float("inf") if not taken else min(math.hypot(uv[0] - x, uv[1] - y) for (x, y) in taken)
+                        cands.append((_tie(dmin), -_tie(depths[fid]), -i, i, s, fid, 0))
+                    continue
 
                 cation_cn = int(round(cn[i]))
                 role = 0
@@ -595,7 +640,13 @@ def prepass_surface_cleanup(
                 if min_cn_by_species and s in min_cn_by_species:
                     min_cn = min_cn_by_species[s][role]
 
-                if cation_cn >= min_cn: continue
+                corner_low = False
+                if i in corners:
+                    need = min_corners_by_species[s][role]
+                    if role == 2 and corner_bulk_cn and cation_cn >= int(corner_bulk_cn.get(s, 0) or 99):
+                        need = min(need, min_corners_by_species[s][0])
+                    corner_low = corners[i] < need
+                if cation_cn >= min_cn and not corner_low: continue
 
                 best = None
                 for fid in mem[i]:
@@ -621,7 +672,8 @@ def prepass_surface_cleanup(
             else:
                 cands.sort(reverse=True)
                 if verbose:
-                    print(f"prepass: remove {len(cands)} low-CN cation(s) in batch")
+                    print(f"prepass: remove {len(cands)} low-CN cation(s) in batch"
+                          + (" (framework cations short of shared corners included)" if corners else ""))
                 remove_idxs = sorted({t[3] for t in cands}, reverse=True)
                 for t in cands:
                     _dmin, _neg_depth, _neg_i, i_rec, _s_rec, _fid_rec, _role_rec = t
@@ -689,12 +741,24 @@ def prepass_surface_cleanup(
             if verbose:
                 print(f"prepass: remove {len(orph)} anion(s) left without a framework cation")
             symbols, pts = _tern.drop_atoms(symbols, pts, orph, atom_regions)
+            # A cations left with no anion at all go too: the vertex Cs of a
+            # Cs-centred {111} cut whose three Br left with their Pb (it
+            # would sit bare on the Cs below).
+            cn_a = coord_numbers_bipartite(symbols, pts, charges, pair_cuts=pair_cuts)
+            bare = [i for i, sym in enumerate(symbols)
+                    if int(charges.get(sym, 0) or 0) > 0 and sym != anion_ligand and int(round(cn_a[i])) == 0]
+            if bare:
+                if verbose:
+                    print(f"prepass: remove {len(bare)} cation(s) left without an anion")
+                symbols, pts = _tern.drop_atoms(symbols, pts, bare, atom_regions)
             mem = _facet_members()
 
         # A. remove highly undercoordinated surface anions CN<=1, swap CN==2 to anion_ligand
         # (a native anion with the ligand's charge is already an X-type
         # terminator: the swap would only change the element, so it stays)
         relabel = _tern.relabel_anions(charges, anion_ligand)
+        fw_el = (_tern.framework_cations(symbols, charges, anion_ligand)
+                 if _tern.multi_cation(symbols, charges, anion_ligand) else set())
         cn  = coord_numbers_bipartite(symbols, pts, charges, pair_cuts=pair_cuts)
         to_remove = []
         changed_swap = False
@@ -707,6 +771,12 @@ def prepass_surface_cleanup(
                 continue
             
             anion_cn = int(round(cn[i]))
+            if anion_cn == 1 and fw_el and any(
+                    symbols[j] in fw_el for j in _bond_neighbor_indices(i, symbols, pts, pair_cuts)):
+                # ABX3: a halide on one Pb is a terminal vertex of its
+                # octahedron (the site an added halide would take), not a
+                # dangling anion; a negative cut is fixed by A-site fill.
+                continue
             if anion_cn <= 1:
                 to_remove.append(i)
             elif anion_cn == 2 and s not in relabel:

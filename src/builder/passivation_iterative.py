@@ -997,6 +997,20 @@ def _priority3_balance_positive_q_remove(
         surface_cations = [i for i in surface_cations
                            if symbols[i] in a_sites and int(charges[symbols[i]]) <= q_now]
     protected = _ligand_protected_cation_mask(symbols, pts, charges, ligand, pair_cuts, candidates=surface_cations)
+    # ABX3: an A cation is outer when it sits on the dot's own envelope
+    # (convex hull of every atom), not by its depth below the facet planes.
+    # A Cs at a truncated tip sticks out beyond every Pb and halide yet lies
+    # below the {111} planes; a Cs under a PbBr2-terminated face is inside
+    # the hull and stays (that face takes added halide).
+    hull_depth = None
+    if a_site_only and surface_cations:
+        try:
+            from scipy.spatial import ConvexHull
+            P_all = np.asarray(pts, float)
+            eq = ConvexHull(P_all).equations
+            hull_depth = {i: float(-np.max(eq[:, :3] @ P_all[i] + eq[:, 3])) for i in surface_cations}
+        except Exception:
+            hull_depth = None
     for i in surface_cations:
         s = symbols[i]
         if positive_q_strategy_selector is not None:
@@ -1007,6 +1021,8 @@ def _priority3_balance_positive_q_remove(
         inc = inc_all[i]
         depths = [(fid, frames[fid][1] - float(np.dot(pts[i], frames[fid][0]))) for fid in inc]
         fid, depth = min(depths, key=lambda t: _tie(t[1]))
+        if hull_depth is not None:
+            depth = max(0.0, hull_depth[i])
         shell = "outer" if depth < outer_thr else "sublayer"
         if shell != "outer":
             continue
@@ -2170,6 +2186,7 @@ def charge_balance_iterative(
     lattice_substitution_ledger: Optional[List[dict]] = None,
     prepass_cn_mode: str = "absolute",
     prepass_min_cn_by_species: Optional[Dict[str, Tuple[int, int, int]]] = None,
+    prepass_min_corners_by_species: Optional[Dict[str, Tuple[int, int, int]]] = None,
 ) -> Tuple[List[str], NDArray[np.float64]]:
     # Calibrate pair cuts from CIF once (robust bipartite ruler everywhere)
     pair_cuts = (
@@ -2193,12 +2210,42 @@ def charge_balance_iterative(
         if verbose:
             print("prepass CN thresholds (terrace/edge/vertex) from bulk fractions: "
                   + ", ".join(f"{el} {t}/{e}/{v}" for el, (t, e, v) in sorted(min_cn_by_species.items())))
+    # Multi-cation cores (ABX3): the framework cation (Pb) keeps at least 3
+    # halides (half an octahedron) at every site type, whatever the generic
+    # terrace/edge/vertex thresholds (written for tetrahedral cations) say.
+    # A recipe's prepass_min_cn_by_species overrides it.
+    if _tern.multi_cation(symbols, charges, ligand) and prepass_mode != "none":
+        min_cn_by_species = {**{el: (3, 3, 3) for el in _tern.framework_cations(symbols, charges, ligand)},
+                             **(min_cn_by_species or {})}
     if prepass_min_cn_by_species:
         min_cn_by_species = {**(min_cn_by_species or {}),
                              **{el: tuple(int(x) for x in v) for el, v in prepass_min_cn_by_species.items()}}
+    if min_cn_by_species:
         if verbose:
             print("prepass CN thresholds (terrace/edge/vertex) by species: "
                   + ", ".join(f"{el} {t}/{e}/{v}" for el, (t, e, v) in sorted(min_cn_by_species.items())))
+    # Multi-cation cores (ABX3): every framework cation (Pb) shares at least
+    # 3 corners of its octahedron with other framework cations (half an
+    # octahedron anchored). Edge PbX2/PbX3 hanging on two corners and the
+    # tips left on one go in the prepass. A cube corner shares exactly 3.
+    min_corners_by_species = None
+    corner_bulk_cn: Dict[str, int] = {}
+    if _tern.multi_cation(symbols, charges, ligand) and prepass_mode != "none":
+        fw = _tern.framework_cations(symbols, charges, ligand)
+        min_corners_by_species = {el: (3, 3, 3) for el in fw}
+        if prepass_min_corners_by_species:
+            min_corners_by_species.update({el: tuple(int(x) for x in v)
+                                           for el, v in prepass_min_corners_by_species.items()})
+        min_corners_by_species = {el: v for el, v in min_corners_by_species.items() if any(v)} or None
+        if min_corners_by_species:
+            try:
+                bulk = derive_true_bulk_cn_from_cif(cif_path, charges, pair_cuts=pair_cuts)
+                corner_bulk_cn = {el: int(bulk.get(el, 0)) for el in min_corners_by_species}
+            except Exception:
+                corner_bulk_cn = {}
+            if verbose:
+                print("prepass shared-corner minimum (terrace/edge/vertex): "
+                      + ", ".join(f"{el} {t}/{e}/{v}" for el, (t, e, v) in sorted(min_corners_by_species.items())))
     a_removed_xyz: List[NDArray[np.float64]] = []
     if verbose:
         # print a few key pairs if possible
@@ -2224,6 +2271,8 @@ def charge_balance_iterative(
 
     # Prepass cleanup (prints its own actions)
     n_cut = len(symbols)
+    cut_state = (list(symbols), np.array(pts, float, copy=True),
+                 list(atom_regions) if atom_regions is not None else None, dict(region_removals))
     symbols, pts, uv_taken, edit_count_facet = prepass_surface_cleanup(
         symbols, pts, planes, charges, ligand, surf_tol, pair_cuts=pair_cuts, verbose=verbose,
         stack_passivation=stack_passivation,
@@ -2237,7 +2286,33 @@ def charge_balance_iterative(
         role_ignore_planes=prepass_role_ignore_planes,
         lattice_substitution_ledger=lattice_substitution_ledger,
         min_cn_by_species=min_cn_by_species,
+        min_corners_by_species=min_corners_by_species,
+        corner_bulk_cn=corner_bulk_cn,
     )
+    if min_corners_by_species and not any(s in min_corners_by_species for s in symbols):
+        # Cuts this small (every Pb on the surface) have no framework left
+        # under the shared-corner rule: run the prepass again without it.
+        if verbose:
+            print("prepass: the shared-corner rule would remove every "
+                  f"{'/'.join(sorted(min_corners_by_species))}; rerun without it (cut too small for the rule)")
+        symbols, pts = list(cut_state[0]), cut_state[1].copy()
+        if atom_regions is not None:
+            atom_regions[:] = cut_state[2]
+        region_removals.clear(); region_removals.update(cut_state[3])
+        symbols, pts, uv_taken, edit_count_facet = prepass_surface_cleanup(
+            symbols, pts, planes, charges, ligand, surf_tol, pair_cuts=pair_cuts, verbose=verbose,
+            stack_passivation=stack_passivation,
+            region_masks=region_masks if stack_passivation else None,
+            region_removals=region_removals if stack_passivation else None,
+            atom_regions=atom_regions,
+            prepass_mode=prepass_mode,
+            prepass_min_cn_terrace=prepass_min_cn_terrace,
+            prepass_min_cn_edge=prepass_min_cn_edge,
+            prepass_min_cn_vertex=prepass_min_cn_vertex,
+            role_ignore_planes=prepass_role_ignore_planes,
+            lattice_substitution_ledger=lattice_substitution_ledger,
+            min_cn_by_species=min_cn_by_species,
+        )
     symbols, pts, _ = _prune_orphan_ligands(
         symbols, pts, charges, ligand, pair_cuts, verbose=verbose, atom_regions=atom_regions
     )

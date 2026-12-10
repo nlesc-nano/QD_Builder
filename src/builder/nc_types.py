@@ -294,6 +294,13 @@ class PassivationSpec:
     prepass_cn_mode: str = "absolute"
     # element -> (terrace, edge, vertex) CN counts, over the three above
     prepass_min_cn_by_species: Optional[Dict[str, Tuple[int, int, int]]] = None
+    # multi-cation cores (ABX3): framework cation -> (terrace, edge, vertex)
+    # minimum number of shared octahedral corners (anions bonded to another
+    # framework cation). None = default (3, 3, 3) for every framework cation;
+    # [0, 0, 0] switches the rule off. A vertex value above the terrace one
+    # spares a framework cation with its full bulk CN (CsBr-terminated cube
+    # corners); PbBr2-terminated cube corners share 3 and would go.
+    prepass_min_corners_by_species: Optional[Dict[str, Tuple[int, int, int]]] = None
     include_sublayer: bool = False
     # auto|ionic|covalent|bare: auto classifies the CIF (bonding.classify_bonding)
     mode: str = "auto"

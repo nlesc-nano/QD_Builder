@@ -1106,6 +1106,14 @@ def parse_yaml_config(path: str) -> Config:
         if not isinstance(v, (list, tuple)) or len(v) != 3 or any(int(x) != x or x < 0 for x in v):
             raise ValueError(f"passivation.prepass_min_cn_by_species.{el} must be three CN counts [terrace, edge, vertex]")
         prepass_min_cn_by_species[str(el)] = tuple(int(x) for x in v)
+    corners_raw = pass_cfg.get("prepass_min_corners_by_species") or {}
+    if not isinstance(corners_raw, dict):
+        raise ValueError("passivation.prepass_min_corners_by_species must map an element to [terrace, edge, vertex]")
+    prepass_min_corners_by_species = {}
+    for el, v in corners_raw.items():
+        if not isinstance(v, (list, tuple)) or len(v) != 3 or any(int(x) != x or x < 0 for x in v):
+            raise ValueError(f"passivation.prepass_min_corners_by_species.{el} must be three corner counts [terrace, edge, vertex]")
+        prepass_min_corners_by_species[str(el)] = tuple(int(x) for x in v)
     include_sublayer = bool(pass_cfg.get("include_sublayer", False))
     passivation_mode = str(pass_cfg.get("mode", "auto")).strip().lower()
     if passivation_mode not in ("auto", "ionic", "covalent", "bare"):
@@ -1123,6 +1131,7 @@ def parse_yaml_config(path: str) -> Config:
         prepass_min_cn_vertex=prepass_min_cn_vertex,
         prepass_cn_mode=prepass_cn_mode,
         prepass_min_cn_by_species=prepass_min_cn_by_species or None,
+        prepass_min_corners_by_species=prepass_min_corners_by_species or None,
         include_sublayer=include_sublayer,
         mode=passivation_mode,
         cap=covalent_cap,

@@ -175,6 +175,10 @@ def test_pb_min_cn_by_species(tmp_path):
     fd = {"100": 17.897, "110": 17.897, "111": 7.1689}
     base = copy.deepcopy(PRESET)
     base.update(facet_distances=fd, construction_origin={"center_on_species": "Pb"})
+    # CN thresholds alone: the shared-corner rule (which also drops these Pb)
+    # off, and Pb held to the generic 3/2/1 instead of the ABX3 default 3/3/3
+    base["passivation"]["prepass_min_corners_by_species"] = {"Pb": [0, 0, 0]}
+    base["passivation"]["prepass_min_cn_by_species"] = {"Pb": [3, 2, 1]}
     thr = copy.deepcopy(base)
     thr["passivation"]["prepass_min_cn_by_species"] = {"Pb": [3, 3, 3]}
     for rec, name, low in ((base, "d", True), (thr, "t", False)):
@@ -194,3 +198,108 @@ def test_parse_min_cn_by_species(tmp_path):
     y.write_text(y.read_text().replace("[3, 3, 3]", "[3, 3]"))
     with pytest.raises(ValueError):
         parse_yaml_config(str(y))
+
+
+def test_pb_shared_corner_rule(tmp_path):
+    # Pb-centred {111} cut: Pb on the edges hang on two shared corners and the
+    # tips on one. By default every Pb shares >= 3 corners with other Pb; the
+    # added halides sit on Pb, at most one per Cs. Off: they stay.
+    import numpy as np
+    fd = {"100": 40.0, "110": 40.0, "111": 13.0}
+    base = copy.deepcopy(PRESET)
+    base.update(facet_distances=fd, construction_origin={"center_on_species": "Pb"})
+    off = copy.deepcopy(base)
+    off["passivation"]["prepass_min_corners_by_species"] = {"Pb": [0, 0, 0]}
+
+    def corners(res):
+        s = np.array(res["symbols"]); P = np.asarray(res["pts"], float)
+        pb = np.where(s == "Pb")[0]; hal = np.where((s == "Br") | (s == "Cl"))[0]
+        b = np.linalg.norm(P[pb][:, None] - P[hal][None], axis=2) < 3.6
+        shared = b.sum(0) >= 2
+        return (b & shared[None]).sum(1)
+
+    c_on, _, r_on = _run(base, tmp_path, "on")
+    c_off, _, r_off = _run(off, tmp_path, "off")
+    assert c_on["Q"] == 0 and c_off["Q"] == 0
+    assert corners(r_on).min() >= 3
+    assert corners(r_off).min() < 3
+    assert c_on["Pb"] < c_off["Pb"]
+    s = np.array(r_on["symbols"]); P = np.asarray(r_on["pts"], float)
+    cl, cs, pb = P[s == "Cl"], P[s == "Cs"], P[s == "Pb"]
+    if len(cl):
+        assert (np.linalg.norm(cl[:, None] - pb[None], axis=2) < 3.2).any(1).all()
+        per_cs = (np.linalg.norm(cs[:, None] - cl[None], axis=2) < 4.5).sum(1)
+        assert per_cs.max() <= 1
+
+
+def test_pb_shared_corner_rule_too_small(tmp_path):
+    # A 25-Pb {111} octahedron has no Pb sharing 3 corners once its edges go
+    # (the removal cascades to the centre): the rule is skipped for it, and
+    # the Pb with fewer than 3 halides go by the CN threshold alone.
+    r = copy.deepcopy(PRESET)
+    r.update(facet_distances={"100": 17.897, "110": 17.897, "111": 7.1689},
+             construction_origin={"center_on_species": "Pb"})
+    c, _comp, res = _run(r, tmp_path, "small")
+    assert c["Q"] == 0 and 0 < c["Pb"] < 25
+
+
+def test_no_bare_a_cation_after_orphan_anions(tmp_path):
+    # Cs-centred {111} cut (3 cells): the vertex Cs lose their three Br with
+    # the Pb under them; no Cs may be left without a halide.
+    import numpy as np
+    r = copy.deepcopy(PRESET)
+    r.update(size_unit_cells=[3, 3, 3], construction_origin={"center_on_species": "Cs"})
+    r.pop("facet_distances", None)
+    r["facets"] = [{"hkl": "111", "scope": "family", "gamma": 1.0, "termination": "cation_rich"}]
+    c, _comp, res = _run(r, tmp_path, "cs111")
+    s = np.array(res["symbols"]); P = np.asarray(res["pts"], float)
+    cs, hal = P[s == "Cs"], P[(s == "Br") | (s == "Cl")]
+    cn = (np.linalg.norm(cs[:, None] - hal[None], axis=2) < 4.5).sum(1)
+    assert c["Q"] == 0 and cn.min() >= 1
+
+
+def test_pb_default_min_cn_and_cis_first(tmp_path):
+    # Pb-centred {111} cut of 1.2 cells: Pb with 1-2 halides go by default
+    # (ABX3 Pb 3/3/3); no Pb is left linear or mer while a cis site was free.
+    import numpy as np
+    r = copy.deepcopy(PRESET)
+    r.update(size_unit_cells=[1.2, 1.2, 1.2], construction_origin={"center_on_species": "Pb"})
+    r.pop("facet_distances", None)
+    r["facets"] = [{"hkl": "111", "scope": "family", "gamma": 1.0, "termination": "cation_rich"}]
+    c, _comp, res = _run(r, tmp_path, "s12")
+    s = np.array(res["symbols"]); P = np.asarray(res["pts"], float)
+    pb, hal = np.where(s == "Pb")[0], np.where((s == "Br") | (s == "Cl"))[0]
+    assert c["Q"] == 0
+    for i in pb:
+        d = P[hal] - P[i]; r_ = np.linalg.norm(d, axis=1); v = d[r_ < 3.6] / r_[r_ < 3.6, None]
+        cn = len(v); trans = int(((v @ v.T) < -0.9).sum() // 2)
+        assert cn >= 3
+        assert trans <= max(0, cn - 3)        # fac at 3, cis-divacant at 4
+
+
+def _cut111(centre, n):
+    r = copy.deepcopy(PRESET)
+    r.update(size_unit_cells=[n, n, n], construction_origin={"center_on_species": centre})
+    r.pop("facet_distances", None)
+    r["facets"] = [{"hkl": "111", "scope": "family", "gamma": 1.0, "termination": "cation_rich"}]
+    return r
+
+
+def test_tip_cs_removed_before_halide_added(tmp_path):
+    # Cs-centred {111}, 1.5 cells: Q = +29, Pb on the {111} faces and Cs at
+    # the truncated tips, beyond every Pb and Br but below the {111} planes.
+    # The tip Cs go first (they are on the envelope), halide covers the rest.
+    c, _comp, res = _run(_cut111("Cs", 1.5), tmp_path, "cs15")
+    assert c["Q"] == 0 and c["Cs"] < 25 and c["Cl"] < 29
+
+
+def test_negative_cross_keeps_octahedra(tmp_path):
+    # Pb-centred {111}, 1 cell: seven complete PbBr6 and 8 Cs (Q = -14). The
+    # terminal Br stay on their Pb and empty A sites take Cs: every Pb keeps
+    # its octahedron.
+    import numpy as np
+    c, _comp, res = _run(_cut111("Pb", 1), tmp_path, "pb1")
+    s = np.array(res["symbols"]); P = np.asarray(res["pts"], float)
+    hal = P[(s == "Br") | (s == "Cl")]
+    cn = [(np.linalg.norm(hal - P[i], axis=1) < 3.6).sum() for i in np.where(s == "Pb")[0]]
+    assert c["Q"] == 0 and c["Pb"] == 7 and min(cn) == 6

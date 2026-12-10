@@ -18,11 +18,19 @@ Rules, applied the same way everywhere:
 3. Geometry (zinc blende).  Every candidate keeps 1.1 x bond from anions,
    LIGAND_SEP x the anion-anion distance from other ligands, and the shell
    separator from non-host cations.
-4. Priority.  Lowest CN first (largest remaining deficit among a site's
+4. Multi-cation cores (ABX3).  An added halide sits on a framework cation
+   (it completes a Pb octahedron), never on A cations (Cs) alone; and an A
+   cation takes a second added halide only when every other site would too
+   (fewest added halides on the A cations around the site, ranked before
+   rule 5's CN order).  Within a CN level, a site that opens no new trans
+   pair on its framework host comes first: Pb(II) stays hemidirected on its
+   octahedral sites (CN 2 cis, CN 3 fac, CN 4 cis-divacant before square
+   planar), never linear or mer while a cis site is free.
+5. Priority.  Lowest CN first (largest remaining deficit among a site's
    hosts, re-evaluated after every pick).  A bridge is only taken if the
    free cations left after it can still host every ligand still needed, at
    worst as mu1, so the charge stays reachable.
-5. Uniformity.  Ligands are balanced across facets by the facet plane they
+6. Uniformity.  Ligands are balanced across facets by the facet plane they
    sit outside of (not by their host, which may sit on an edge shared by two
    facets).  Within a facet: farthest from the ligands already added on it,
    then least crowding (sum 1/d^3), then farthest from all ligands, then
@@ -161,6 +169,34 @@ def select_ligand_sites(
         return True
 
     cands = [c for c in cands if clear(c)]
+
+    # Rule 4 (multi-cation cores): framework host required; A-cation load
+    a_load: Optional[Dict[int, int]] = None
+    host_dirs: Optional[Dict[int, List[NDArray[np.float64]]]] = None
+    from . import ternary as _tern
+    if _tern.multi_cation(symbols, charges, ligand):
+        fw = _tern.framework_cations(symbols, charges, ligand)
+        cands = [c for c in cands if any(symbols[h] in fw for h in c["hosts"])]
+        # bond directions of every framework host (anions already bonded)
+        an_idx = [j for j, s in enumerate(symbols) if int(charges.get(s, 0) or 0) < 0]
+        fw_hosts = sorted({h for c in cands for h in c["hosts"] if symbols[h] in fw})
+        host_dirs = {}
+        if an_idx and fw_hosts:
+            from .ternary import _bond_lists
+            for h, b in zip(fw_hosts, _bond_lists(symbols, pts, charges, pair_cuts, fw_hosts, an_idx)):
+                host_dirs[h] = [(pts[j] - pts[h]) / np.linalg.norm(pts[j] - pts[h]) for j in b]
+        a_el = sorted(_tern.a_site_cations(symbols, charges, ligand))
+        a_idx = [j for j, s in enumerate(symbols) if s in a_el]
+        if a_idx and cands:
+            r_a = max(_pair_cut_calibrated(e, ligand, pair_cuts) for e in a_el)
+            a_tree = cKDTree(pts[a_idx])
+            for c in cands:
+                c["a_near"] = [a_idx[k] for k in a_tree.query_ball_point(c["pos"], r_a + 1e-6)]
+            a_load = defaultdict(int)
+            for j, s in enumerate(symbols):
+                if s == ligand:
+                    for k in a_tree.query_ball_point(pts[j], r_a + 1e-6):
+                        a_load[a_idx[k]] += 1
     if not cands:
         return []
 
@@ -275,8 +311,24 @@ def select_ligand_sites(
         if not elig:
             break
 
+        if a_load is not None:
+            load = {id(c): max((a_load[a] for a in c["a_near"]), default=0) for c in elig}
+            low = min(load.values())
+            elig = [c for c in elig if load[id(c)] == low]
         best_level = max(c["level"] for c in elig)
         elig = [c for c in elig if c["level"] == best_level]
+        if host_dirs is not None:
+            def new_trans(c) -> int:
+                n = 0
+                for h in c["hosts"]:
+                    if h not in host_dirs:
+                        continue
+                    u = (c["pos"] - pts[h]) / np.linalg.norm(c["pos"] - pts[h])
+                    n += sum(1 for v in host_dirs[h] if float(u @ v) < -0.9)
+                return n
+            tr = {id(c): new_trans(c) for c in elig}
+            low_tr = min(tr.values())
+            elig = [c for c in elig if tr[id(c)] == low_tr]
         least = min(counts[c["facet"]] for c in elig)
         elig = [c for c in elig if counts[c["facet"]] == least]
 
@@ -292,6 +344,13 @@ def select_ligand_sites(
         cands = [c for c in cands if c is not best]
         picks.append({"pos": best["pos"], "hosts": best["hosts"], "mu": best["mu"], "facet": best["facet"]})
         new_pts.append(best["pos"])
+        if a_load is not None:
+            for a in best["a_near"]:
+                a_load[a] += 1
+        if host_dirs is not None:
+            for h in best["hosts"]:
+                if h in host_dirs:
+                    host_dirs[h].append((best["pos"] - pts[h]) / np.linalg.norm(best["pos"] - pts[h]))
         added_on[best["facet"]].append(best["pos"])
         counts[best["facet"]] += 1
         for h in best["hosts"]:
